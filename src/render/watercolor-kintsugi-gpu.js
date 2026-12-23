@@ -89,8 +89,8 @@ void main() {
   float aniso = (t.x + t.z > 1e-6) ? clamp(disc / (t.x + t.z), 0.0, 1.0) : 0.0;
   float phi = 0.5 * atan(2.0 * t.y, diff);
   vec2 dir = (uMode == 0 ? vec2(cos(phi), sin(phi)) : vec2(-sin(phi), cos(phi))) * uTexel * uStep;
-  float stretch = (uMode == 0) ? (1.0 - 0.35 * aniso) : (1.0 + 0.95 * aniso);
-  float invSigR = (uMode == 0) ? 26.0 : 12.5;
+  float stretch = (uMode == 0) ? (1.0 - 0.38 * aniso) : (0.88 + 0.78 * aniso);
+  float invSigR = (uMode == 0) ? 58.0 : 32.0;
   vec3 sum = c0.rgb;
   float wSum = 1.0;
   for (int k = 1; k <= 4; k++) {
@@ -143,37 +143,44 @@ float skinMask(vec3 rgb) {
 }
 
 void main() {
-  float alpha = smoothstep(0.56, 0.74, texture(uSrc, vUv).a);
+  vec4 srcFull = texture(uSrc, vUv);
+  float alpha = smoothstep(0.56, 0.74, srcFull.a);
   if (alpha < 0.01) { oCol = vec4(0.0); return; }
 
-  // 1. 濕畫法毛細滲紙微偏移（讓生硬數位邊自然轉為柔和手繪水痕）
+  // 1. 濕畫法毛細滲紙微偏移（高對比細節區自動收斂偏移，保護眼睛、手指與飾品銳利度）
   float refScale = 860.0 / max(max(uRes.x, uRes.y), 1.0);
   vec2 px = vUv * uRes * refScale;
   float paper = cottonPaper(px);
   vec2 pGrad = vec2(cottonPaper(px + vec2(2.0, 0.0)) - paper, cottonPaper(px + vec2(0.0, 2.0)) - paper);
-  vec2 wetUv = clamp(vUv + pGrad * uTexel * (3.6 * uStep), 0.0, 1.0);
+  vec3 wash0 = texture(uWash, vUv).rgb;
+  float detailAmt = clamp(length(srcFull.rgb - wash0) * 3.5, 0.0, 1.0);
+  vec2 wetUv = clamp(vUv + pGrad * uTexel * (2.2 * uStep * (1.0 - detailAmt * 0.75)), 0.0, 1.0);
 
   vec3 wash = texture(uWash, wetUv).rgb;
   vec3 blur = texture(uWashBlur, wetUv).rgb;
   float skin = skinMask(wash);
 
-  // 2. 水彩顏料邊緣沉澱（Coffee-Ring Backrun）：水分蒸發將顏料拉向色塊邊緣形成濃彩水痕
+  // 2. 水彩細筆提神（從全解析原圖抽取高頻細節結構疊回水彩底，保留眼睛、髮絲、皇冠與衣褶清晰度）
+  float srcL = dot(srcFull.rgb, vec3(0.2126, 0.7152, 0.0722));
+  float washL = dot(wash, vec3(0.2126, 0.7152, 0.0722));
+  float fineDark = clamp((washL - srcL) * 1.45, 0.0, 0.45);
+  vec3 detailed = mix(wash, srcFull.rgb, detailAmt * 0.38);
+  detailed *= (1.0 - fineDark * 0.42);
+
+  // 3. 水彩顏料邊緣沉澱（Coffee-Ring Backrun）：色塊交界形成自然濃彩水痕
   float edgeDiff = length(wash - blur);
-  float edgePool = smoothstep(0.03, 0.28, edgeDiff);
-  vec3 richEdge = pow(clamp(wash, 0.0, 1.0), vec3(1.42)) * 0.84;
-  vec3 pigment = mix(wash, richEdge, edgePool * (0.76 - skin * 0.42));
+  float edgePool = smoothstep(0.035, 0.28, edgeDiff);
+  vec3 richEdge = pow(clamp(detailed, 0.0, 1.0), vec3(1.36)) * 0.86;
+  vec3 pigment = mix(detailed, richEdge, edgePool * (0.64 - skin * 0.38));
 
-  // 3. 微妙濕暈染光感（柔化暗部過渡，增加透明水彩疊染通透感）
+  // 4. 冷壓棉紙凹凸與礦物顏料沉澱（Granulation：中深色處在紙凹槽自然積色，臉部與細部維持清透）
   float luma = dot(pigment, vec3(0.2126, 0.7152, 0.0722));
-  vec3 glaze = mix(pigment, mix(pigment, blur, 0.22), smoothstep(0.45, 0.92, luma) * 0.45);
-
-  // 4. 冷壓棉紙凹凸與礦物顏料沉澱（Granulation：中深色處在紙凹槽自然積色，臉部維持柔滑）
-  float gran = (paper - 0.5) * 0.23 * (1.0 - skin * 0.65) * (0.38 + 0.88 * (1.0 - luma));
-  vec3 wc = clamp(glaze - vec3(gran, gran * 0.94, gran * 0.82), 0.0, 1.0);
+  float gran = (paper - 0.5) * 0.20 * (1.0 - skin * 0.65) * (1.0 - detailAmt * 0.45) * (0.38 + 0.85 * (1.0 - luma));
+  vec3 wc = clamp(pigment - vec3(gran, gran * 0.94, gran * 0.82), 0.0, 1.0);
 
   // 5. 亮部「留白借紙」暖白棉紙透底韻味
-  vec3 paperWhite = vec3(0.992, 0.978, 0.945);
-  wc = mix(wc, wc * paperWhite, 0.42 + 0.42 * smoothstep(0.62, 0.98, luma));
+  vec3 paperWhite = vec3(0.992, 0.978, 0.948);
+  wc = mix(wc, wc * paperWhite, 0.36 + 0.38 * smoothstep(0.64, 0.98, luma));
 
   oCol = vec4(wc, alpha);
 }`;
@@ -270,7 +277,7 @@ export class WatercolorGPU {
 
     const { qA, qB, qBlur, hA, hB } = this.t;
     const hTx = [1 / hA.w, 1 / hA.h], qTx = [1 / qA.w, 1 / qA.h];
-    const hStep = Math.max(0.9, Math.min(hA.w, hA.h) / 460);
+    const hStep = Math.max(0.8, Math.min(hA.w, hA.h) / 560);
 
     // 1) H2 Alpha 淨化預校色 -> hA
     this._pass(this.p.prep, hA, [['uSrc', this.srcTex]], { uTexel: [1 / w, 1 / h] });
