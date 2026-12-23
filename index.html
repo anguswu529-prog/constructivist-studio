@@ -7,7 +7,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;700&family=Noto+Sans+TC:wght@400;500;700;900&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="./styles/main.css?v=26">
+  <link rel="stylesheet" href="./styles/main.css?v=30">
 </head>
 <body>
   <header class="masthead">
@@ -18,7 +18,6 @@
         <p class="brand-meta">流場水彩暈染 × 24K 物理描金・免調參數丟圖即出</p>
       </div>
     </div>
-
     <div class="masthead-actions">
       <button type="button" id="btn-compare" class="btn-compare is-hidden" title="按住此鈕或長按空白鍵對照原圖">
         按住對比原圖 <kbd>Space</kbd>
@@ -31,7 +30,6 @@
   </header>
 
   <main id="drop-zone" class="stage" tabindex="0" aria-label="拖放圖片或貼上圖片即可自動轉換">
-    <!-- 初始空狀態：超大零門檻丟圖引導 -->
     <section id="empty-state" class="empty-card">
       <div class="empty-mark" aria-hidden="true"></div>
       <h2>把圖片丟進來，流場水彩與金箔自動成形</h2>
@@ -42,27 +40,21 @@
       </div>
     </section>
 
-    <!-- 成品展示區 -->
     <div id="result-wrap" class="result-wrap is-hidden">
       <div id="canvas-frame" class="canvas-frame">
         <canvas id="preview-canvas" width="960" height="540"></canvas>
-        <canvas id="compare-canvas" class="compare-canvas is-hidden" width="960" height="540"></canvas>
+        <img id="compare-img" class="compare-img is-hidden" alt="原圖對照">
       </div>
       <div id="compare-badge" class="compare-badge is-hidden" aria-live="polite">原圖對照中</div>
     </div>
 
-    <!-- 轉換進度提示 -->
     <div id="busy-overlay" class="busy-overlay is-hidden" role="status" aria-live="assertive">
       <div class="busy-box">
         <div class="busy-bar" aria-hidden="true"></div>
-        <strong id="busy-text">正在繪製流場水彩與 24K 金繕…</strong>
+        <strong>正在繪製流場水彩與 24K 金繕…</strong>
       </div>
     </div>
-
-    <!-- 拖放懸浮提示 -->
-    <div class="drop-overlay" aria-hidden="true">
-      <div class="drop-overlay-box">放開滑鼠，立即自動繪製</div>
-    </div>
+    <div class="drop-overlay" aria-hidden="true"><div class="drop-overlay-box">放開滑鼠，立即自動繪製</div></div>
   </main>
 
   <footer class="dock">
@@ -74,7 +66,6 @@
       <button type="button" id="btn-copy-img" class="btn-secondary">複製圖片</button>
     </div>
   </footer>
-
-  <script type="module" src="./src/ui/app.js?v=26"></script>
+  <script type="module" src="./src/ui/app.js?v=30"></script>
 </body>
 </html>
