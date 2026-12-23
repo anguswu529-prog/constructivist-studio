@@ -400,7 +400,7 @@ function absorbFaceOnRegionGraph(labels, regions, w, h) {
       const baseArea = origSkinArea[domHost];
       if (!hc || baseArea < Math.max(120, n * 0.00045)) continue;
 
-      const pad = 8;
+      const pad = 12;
       const insideBox =
         minX[u] >= hc.minX - pad && maxX[u] <= hc.maxX + pad &&
         minY[u] >= hc.minY - pad && maxY[u] <= hc.maxY + pad;
@@ -408,7 +408,8 @@ function absorbFaceOnRegionGraph(labels, regions, w, h) {
       const relArea = regions[u].area / baseArea;
 
       const validDepth = iter === 1 ? directRealSkinTouch > 0 : enc >= 0.45;
-      if (validDepth && relArea < 0.34 && ((insideBox && enc >= 0.4) || enc >= 0.6)) {
+      const isTinyBrowDot = iter === 1 && directRealSkinTouch > 0 && insideBox && regions[u].area < n * 0.0001 && enc >= 0.32;
+      if ((validDepth && relArea < 0.34 && ((insideBox && enc >= 0.4) || enc >= 0.6)) || isTinyBrowDot) {
         toAbsorb.push([u, domHost]);
       }
     }
@@ -457,8 +458,8 @@ function absorbFaceOnRegionGraph(labels, regions, w, h) {
   return { labels, regions: newRegions };
 }
 
-/** 4.5 區域圖殘留細線碎點清洗（吸收蕾絲碎黑線、毛邊微點與扭曲細條，維持乾淨大色面） */
-function cleanSpecklesOnRegionGraph(labels, regions, w, h) {
+/** 4.5 區域圖殘留細線碎點清洗（依立繪去背／大場景自動切換力道，抹平碎花紋與鋸齒雜點） */
+function cleanSpecklesOnRegionGraph(labels, regions, w, h, isCharacterCutout = false) {
   const n = w * h;
   const m = regions.length;
   if (m <= 2) return { labels, regions };
@@ -487,30 +488,35 @@ function cleanSpecklesOnRegionGraph(labels, regions, w, h) {
     }
   }
 
+  const onCutout = isCharacterCutout;
   const par = Int32Array.from({ length: m }, (_, i) => i);
   const find = (x) => { while (par[x] !== x) { par[x] = par[par[x]]; x = par[x]; } return x; };
-  const tinyLimit = Math.max(12, Math.round(n * 0.000032));
-  const thinLimit = Math.max(26, Math.round(n * 0.000085));
+  const tinyLimit = Math.max(onCutout ? 24 : 14, Math.round(n * (onCutout ? 0.000085 : 0.000038)));
+  const thinLimit = Math.max(onCutout ? 68 : 28, Math.round(n * (onCutout ? 0.00028 : 0.00009)));
+  const enclosedLimit = Math.max(onCutout ? 48 : 20, Math.round(n * (onCutout ? 0.00018 : 0.00006)));
 
   for (let u = 0; u < m; u++) {
     const r = regions[u];
     if (r.area > thinLimit) continue;
     const thinness = (perim[u] * perim[u]) / Math.max(1, r.area);
     const chroma = Math.hypot(r.a, r.b);
-    // 精準僅清除極薄殘留黑線段（薄長比高且暗低彩）與極微黑點，完整保留蝴蝶結、鈕扣與小飾品
-    const isThinResidue = thinness > 54 && r.area <= thinLimit && r.L < 48 && chroma < 12;
-    const isDarkSpeck = r.area <= tinyLimit && r.L < 36 && chroma < 8;
-    if (!isThinResidue && !isDarkSpeck) continue;
 
-    let bestV = -1, bestScore = -1e9;
+    let bestV = -1, bestTouch = 0, bestScore = -1e9;
     for (const [v, touch] of adj[u].entries()) {
       const rv = find(v);
       if (rv === u || regions[rv].area <= r.area) continue;
+      if (touch > bestTouch) bestTouch = touch;
       const dist = Math.hypot(r.L - regions[rv].L, (r.a - regions[rv].a) * 2.2, (r.b - regions[rv].b) * 2.2);
-      const score = touch * 2.5 - dist * 0.65;
+      const score = touch * 2.6 - dist * 0.6;
       if (score > bestScore) { bestScore = score; bestV = rv; }
     }
-    if (bestV >= 0) par[u] = bestV;
+    if (bestV < 0) continue;
+
+    const enc = bestTouch / Math.max(1, perim[u]);
+    const isThinShard = thinness > (onCutout ? 36 : 52) && r.area <= thinLimit && (r.L < (onCutout ? 58 : 48) || (onCutout && chroma < 14));
+    const isEnclosedNoise = r.area <= enclosedLimit && enc >= (onCutout ? 0.82 : 0.9) && chroma < (onCutout ? 14 : 10);
+    const isTinySpeck = r.area <= tinyLimit && (r.L < (onCutout ? 45 : 36) || (onCutout && chroma < 11));
+    if (isThinShard || isEnclosedNoise || isTinySpeck) par[u] = bestV;
   }
 
   const remap = new Int32Array(m).fill(-1);
@@ -565,7 +571,7 @@ function smoothSharedArc(pts, passes = 3, preserveCorners = true) {
 }
 
 /** 5. 外輪廓高保真＋內部俐落幾何雙軌無縫多邊形化（杜絕手指／髮絲扭曲，同時呈現鋼筆向量質感） */
-function buildCrispSeamlessPolygons(labels, count, w, h, outW, outH, baseEps) {
+function buildCrispSeamlessPolygons(labels, count, w, h, outW, outH, baseEps, isCharacterCutout = false) {
   const gw = w + 1, gh = h + 1;
   const vKey = (x, y) => y * gw + x;
   const getP = (x, y) => (x < 0 || y < 0 || x >= w || y >= h ? -1 : labels[y * w + x]);
@@ -613,16 +619,23 @@ function buildCrispSeamlessPolygons(labels, count, w, h, outW, outH, baseEps) {
     let s = arcCache.get(cid);
     if (!s) {
       const rawPts = ck.map((k) => [k % gw, (k / gw) | 0]);
-      // 判定是否為角色外輪廓弧線：外輪廓採高精度保真（保護手指、呆毛、鞋型零變形），內部色塊採俐落幾何平直
+      // 雙軌幾何向量化：外輪廓高保真（手指／呆毛／鞋型零變形），內部色面強平滑＋俐落直切（消除油漆桶鋸齒陰影）
       const onOuter = isOuterV[midK] === 1 && isOuterV[ck[1]] === 1;
-      const smoothed = smoothSharedArc(rawPts, onOuter ? 2 : 3, true);
+      const innerPasses = isCharacterCutout ? 5 : 3;
+      const smoothed = smoothSharedArc(rawPts, onOuter ? 2 : innerPasses, true);
       const arcEps = onOuter
-        ? Math.min(0.62, baseEps * 0.55)
-        : ck.length > 85
-          ? baseEps * 1.35
-          : ck.length > 28
-            ? baseEps * 0.95
-            : baseEps * 0.55;
+        ? Math.min(0.65, baseEps * 0.55)
+        : isCharacterCutout
+          ? ck.length > 70
+            ? baseEps * 1.85
+            : ck.length > 22
+              ? baseEps * 1.3
+              : baseEps * 0.78
+          : ck.length > 85
+            ? baseEps * 1.35
+            : ck.length > 28
+              ? baseEps * 0.95
+              : baseEps * 0.55;
       s = dpSimplify(smoothed, arcEps).map(([x, y]) => [x * sx, y * sy]);
       arcCache.set(cid, s);
     }
@@ -702,26 +715,53 @@ export function runAutoConstructivist(rgba, width, height, outW, outH) {
     bleedOpaqueIntoTransparent(raw.L, raw.a, raw.b, opaqueMask, rgba, width, height, 6);
   }
 
+  // 偵測是否為「純色白／灰底角色立繪」或「透明去背立繪」（自動啟用高潔淨幾何平塗管線，不影響複雜大場景細節）
+  let uniformBorder = 0, totalBorder = 0;
+  if (!hasTransparency) {
+    const bL = raw.L[0], bA = raw.a[0], bB = raw.b[0];
+    const checkB = (idx) => {
+      totalBorder++;
+      if (Math.hypot(raw.L[idx] - bL, (raw.a[idx] - bA) * 2.2, (raw.b[idx] - bB) * 2.2) < 4.5 && raw.L[idx] > 88) uniformBorder++;
+    };
+    for (let x = 0; x < width; x += 2) { checkB(x); checkB((height - 1) * width + x); }
+    for (let y = 0; y < height; y += 2) { checkB(y * width); checkB(y * width + width - 1); }
+  }
+  const isCharacterCutout = hasTransparency || (totalBorder > 0 && uniformBorder / totalBorder > 0.65);
+
   // 1. 精準保膚清透校色 + 輕量階躍銳化
   const graded = gradeAndSharpen(raw.L, raw.a, raw.b, width, height, opaqueMask);
 
-  // 2. 多寬度 1~2px 動漫描邊銳利收縮
+  // 2. 1px 全域描邊＋白底／膚色上之 2px 黑線銳利收縮
   const clean = collapseMicroOutline(graded.L, graded.a, graded.b, width, height, opaqueMask);
 
-  // 3. 兩輪輕量保邊平塗（抹平柔光漸層，保留所有細部銳邊）
-  const flat = guidedFilter3Ch(clean.L, clean.a, clean.b, width, height, 2, 2, 13);
+  // 3. 場景自適應保邊平塗（角色立繪採 3 輪強效平塗徹底消除鋸齒陰影；大場景保留高密度細節）
+  const flat = isCharacterCutout
+    ? guidedFilter3Ch(clean.L, clean.a, clean.b, width, height, 3, 3, 22)
+    : guidedFilter3Ch(clean.L, clean.a, clean.b, width, height, 2, 2, 13);
 
-  // 4. 圖論區域平塗分割（透明區隔離且過濾漂浮微塵）
-  const minArea = Math.max(10, Math.round(width * height * 0.000032));
-  const seg = graphBasedFlatSegment(flat.L, flat.a, flat.b, width, height, 98, minArea, 5.8, opaqueMask);
+  // 4. 圖論區域平塗分割（角色立繪收斂為俐落大色面，大場景維持高解析細節）
+  const minArea = Math.max(
+    isCharacterCutout ? 18 : 10,
+    Math.round(width * height * (isCharacterCutout ? 0.000068 : 0.000032))
+  );
+  const seg = graphBasedFlatSegment(
+    flat.L, flat.a, flat.b, width, height,
+    isCharacterCutout ? 128 : 98,
+    minArea,
+    isCharacterCutout ? 7.4 : 5.8,
+    opaqueMask
+  );
 
-  // 5. 區域鄰接圖精準無臉化 + 殘留細線碎點清洗
+  // 5. 區域鄰接圖精準無臉化（含瀏海縫微點）+ 殘留碎花紋／鋸齒雜點清洗
   const faced = absorbFaceOnRegionGraph(seg.labels, seg.regions, width, height);
-  const { labels, regions } = cleanSpecklesOnRegionGraph(faced.labels, faced.regions, width, height);
+  const { labels, regions } = cleanSpecklesOnRegionGraph(faced.labels, faced.regions, width, height, isCharacterCutout);
 
-  // 6. 雙軌共享弧線尖角鎖定平滑＋外輪廓高保真／內部俐落幾何折線化
-  const baseEps = Math.max(0.75, Math.min(width, height) * 0.00145);
-  const subpathsList = buildCrispSeamlessPolygons(labels, regions.length, width, height, outW, outH, baseEps);
+  // 6. 雙軌共享弧線尖角鎖定平滑＋外輪廓高保真／內部俐落幾何直切
+  const baseEps = Math.max(
+    isCharacterCutout ? 0.92 : 0.75,
+    Math.min(width, height) * (isCharacterCutout ? 0.0017 : 0.00145)
+  );
+  const subpathsList = buildCrispSeamlessPolygons(labels, regions.length, width, height, outW, outH, baseEps, isCharacterCutout);
 
   let vertexCount = 0;
   const shapes = [];
