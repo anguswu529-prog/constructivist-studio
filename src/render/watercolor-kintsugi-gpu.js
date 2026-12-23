@@ -147,40 +147,48 @@ void main() {
   float alpha = smoothstep(0.56, 0.74, srcFull.a);
   if (alpha < 0.01) { oCol = vec4(0.0); return; }
 
-  // 1. 濕畫法毛細滲紙微偏移（高對比細節區自動收斂偏移，保護眼睛、手指與飾品銳利度）
+  // 1. 手繪邊緣顫動（Wobbling）：以低頻紙紋梯度扭曲取樣座標，消滅數位直邊
   float refScale = 860.0 / max(max(uRes.x, uRes.y), 1.0);
   vec2 px = vUv * uRes * refScale;
   float paper = cottonPaper(px);
-  vec2 pGrad = vec2(cottonPaper(px + vec2(2.0, 0.0)) - paper, cottonPaper(px + vec2(0.0, 2.0)) - paper);
-  vec3 wash0 = texture(uWash, vUv).rgb;
-  float detailAmt = clamp(length(srcFull.rgb - wash0) * 3.5, 0.0, 1.0);
-  vec2 wetUv = clamp(vUv + pGrad * uTexel * (2.2 * uStep * (1.0 - detailAmt * 0.75)), 0.0, 1.0);
+  vec2 wob = vec2(vnoise(px * 0.045) - 0.5, vnoise(px * 0.045 + 17.3) - 0.5);
+  vec2 wetUv = clamp(vUv + wob * uTexel * (5.0 * uStep), 0.0, 1.0);
 
   vec3 wash = texture(uWash, wetUv).rgb;
   vec3 blur = texture(uWashBlur, wetUv).rgb;
   float skin = skinMask(wash);
 
-  // 2. 水彩細筆提神（從全解析原圖抽取高頻細節結構疊回水彩底，保留眼睛、髮絲、皇冠與衣褶清晰度）
+  // 2. 透明疊染層次（軟量化亮度成 6 層水彩罩染，保留色相彩度）
+  float L = dot(wash, vec3(0.2126, 0.7152, 0.0722));
+  float n = 6.0, fl = L * n;
+  float Lq = (floor(fl) + smoothstep(0.30, 0.70, fract(fl))) / n;
+  vec3 layered = clamp(wash + (Lq - L) * (1.0 - skin * 0.6), 0.0, 1.0);
+
+  // 3. 鉛筆底稿：僅保留原圖最強的暗結構線（眼睛、輪廓），淡淡透出水彩下
   float srcL = dot(srcFull.rgb, vec3(0.2126, 0.7152, 0.0722));
-  float washL = dot(wash, vec3(0.2126, 0.7152, 0.0722));
-  float fineDark = clamp((washL - srcL) * 1.45, 0.0, 0.45);
-  vec3 detailed = mix(wash, srcFull.rgb, detailAmt * 0.38);
-  detailed *= (1.0 - fineDark * 0.42);
+  float pencil = smoothstep(0.10, 0.32, L - srcL) * 0.30;
 
-  // 3. 水彩顏料邊緣沉澱（Coffee-Ring Backrun）：色塊交界形成自然濃彩水痕
-  float edgeDiff = length(wash - blur);
-  float edgePool = smoothstep(0.035, 0.28, edgeDiff);
-  vec3 richEdge = pow(clamp(detailed, 0.0, 1.0), vec3(1.36)) * 0.86;
-  vec3 pigment = mix(detailed, richEdge, edgePool * (0.64 - skin * 0.38));
+  // 4. Bousseau 顏料密度模型：C' = C - (C - C^2)(d - 1)
+  //    d 由紊流（低頻顏料不均）、顏料分散（紙紋顆粒）、邊緣暗化（濃彩水痕）三項疊加
+  float turb = vnoise(px * 0.022) * 0.6 + vnoise(px * 0.06) * 0.4;
+  vec2 e = uTexel * 1.6 * uStep;
+  vec3 gx = texture(uWash, wetUv + vec2(e.x, 0.0)).rgb - texture(uWash, wetUv - vec2(e.x, 0.0)).rgb;
+  vec3 gy = texture(uWash, wetUv + vec2(0.0, e.y)).rgb - texture(uWash, wetUv - vec2(0.0, e.y)).rgb;
+  float edge = clamp(length(gx) + length(gy), 0.0, 1.0);
+  float pool = smoothstep(0.02, 0.22, length(wash - blur));
+  float d = 1.0
+          + (turb - 0.5) * 0.55 * (1.0 - skin * 0.5)
+          + (paper - 0.5) * 0.65 * (1.0 - skin * 0.6)
+          + (edge * 0.9 + pool * 0.45) * (1.0 - skin * 0.55);
+  vec3 C = layered;
+  vec3 wc = clamp(C - (C - C * C) * (d - 1.0), 0.0, 1.0);
+  wc *= 1.0 - pencil;
 
-  // 4. 冷壓棉紙凹凸與礦物顏料沉澱（Granulation：中深色處在紙凹槽自然積色，臉部與細部維持清透）
-  float luma = dot(pigment, vec3(0.2126, 0.7152, 0.0722));
-  float gran = (paper - 0.5) * 0.20 * (1.0 - skin * 0.65) * (1.0 - detailAmt * 0.45) * (0.38 + 0.85 * (1.0 - luma));
-  vec3 wc = clamp(pigment - vec3(gran, gran * 0.94, gran * 0.82), 0.0, 1.0);
-
-  // 5. 亮部「留白借紙」暖白棉紙透底韻味
+  // 5. 透明感：輕微降彩並向紙白提亮，亮部留白借紙
   vec3 paperWhite = vec3(0.992, 0.978, 0.948);
-  wc = mix(wc, wc * paperWhite, 0.36 + 0.38 * smoothstep(0.64, 0.98, luma));
+  float wl = dot(wc, vec3(0.2126, 0.7152, 0.0722));
+  wc = mix(vec3(wl), wc, 0.90);
+  wc = mix(wc, paperWhite, 0.10 + 0.30 * smoothstep(0.72, 0.97, wl));
 
   oCol = vec4(wc, alpha);
 }`;
