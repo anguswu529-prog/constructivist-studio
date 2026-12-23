@@ -38,10 +38,14 @@ const fitDims = (img, maxSide) => {
 
 function drawCurrent() {
   if (!state.sourceImage || !state.scene) return;
+  const { width: w, height: h, hasTransparency } = state.scene;
+  dom.canvas.style.aspectRatio = `${w} / ${h}`;
+  dom.canvas.classList.toggle('is-transparent', Boolean(hasTransparency));
   if (state.holdingCompare) {
-    const { width: w, height: h } = state.scene;
     if (dom.canvas.width !== w || dom.canvas.height !== h) { dom.canvas.width = w; dom.canvas.height = h; }
-    dom.canvas.getContext('2d').drawImage(state.sourceImage, 0, 0, w, h);
+    const ctx = dom.canvas.getContext('2d');
+    ctx.clearRect(0, 0, w, h);
+    ctx.drawImage(state.sourceImage, 0, 0, w, h);
     return;
   }
   renderFacetScene(dom.canvas, state.scene, false);
@@ -85,7 +89,8 @@ function processImage(img, name) {
 
       drawCurrent();
       const m = state.scene.metrics;
-      dom.status.textContent = `轉換完成：${out.w}×${out.h} ・ ${m.regionCount.toLocaleString('zh-Hant-TW')} 個純向量色塊`;
+      const alphaTag = state.scene.hasTransparency ? ' ・ 保留透明背景' : '';
+      dom.status.textContent = `轉換完成：${out.w}×${out.h} ・ ${m.regionCount.toLocaleString('zh-Hant-TW')} 個純向量色塊${alphaTag}`;
     } catch {
       dom.status.textContent = '轉換過程發生異常，請嘗試其他圖片檔案';
     } finally {

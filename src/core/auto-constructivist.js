@@ -27,16 +27,65 @@ function isSkinColor(L, a, b) {
   return b <= a * 1.28 + 1.4;
 }
 
+/** 0. 透明背景邊緣色彩外擴（避免後續濾波將透明空值滲色為黑邊或白邊） */
+function bleedOpaqueIntoTransparent(L, a, b, opaqueMask, w, h, passes = 6) {
+  const n = w * h;
+  let filled = Uint8Array.from(opaqueMask);
+  let sumL = 0, sumA = 0, sumB = 0, cnt = 0;
+  for (let i = 0; i < n; i++) {
+    if (filled[i]) { sumL += L[i]; sumA += a[i]; sumB += b[i]; cnt++; }
+  }
+  const avgL = cnt ? sumL / cnt : 50;
+  const avgA = cnt ? sumA / cnt : 0;
+  const avgB = cnt ? sumB / cnt : 0;
+
+  let nextFilled = new Uint8Array(n);
+  for (let p = 0; p < passes; p++) {
+    nextFilled.set(filled);
+    let any = false;
+    for (let y = 0; y < h; y++) {
+      const ro = y * w;
+      for (let x = 0; x < w; x++) {
+        const i = ro + x;
+        if (filled[i]) continue;
+        let sL = 0, sA = 0, sB = 0, k = 0;
+        if (x > 0 && filled[i - 1]) { sL += L[i - 1]; sA += a[i - 1]; sB += b[i - 1]; k++; }
+        if (x + 1 < w && filled[i + 1]) { sL += L[i + 1]; sA += a[i + 1]; sB += b[i + 1]; k++; }
+        if (y > 0 && filled[i - w]) { sL += L[i - w]; sA += a[i - w]; sB += b[i - w]; k++; }
+        if (y + 1 < h && filled[i + w]) { sL += L[i + w]; sA += a[i + w]; sB += b[i + w]; k++; }
+        if (k > 0) {
+          L[i] = sL / k; a[i] = sA / k; b[i] = sB / k;
+          nextFilled[i] = 1; any = true;
+        }
+      }
+    }
+    const swap = filled; filled = nextFilled; nextFilled = swap;
+    if (!any) break;
+  }
+  for (let i = 0; i < n; i++) {
+    if (!filled[i]) { L[i] = avgL; a[i] = avgA; b[i] = avgB; }
+  }
+}
+
 /** 1. 保膚清透校色 + 溫和邊緣階躍銳化 */
-function gradeAndSharpen(L, a, b, w, h) {
+function gradeAndSharpen(L, a, b, w, h, opaqueMask = null) {
   const n = w * h;
   const step = Math.max(1, (n / 4096) | 0);
   const sL = [];
   let sumC = 0, cnt = 0;
   for (let i = 0; i < n; i += step) {
+    if (opaqueMask && !opaqueMask[i]) continue;
     sL.push(L[i]);
     sumC += Math.hypot(a[i], b[i]);
     cnt++;
+  }
+  if (!cnt) {
+    for (let i = 0; i < n; i++) {
+      if (opaqueMask && !opaqueMask[i]) continue;
+      sL.push(L[i]);
+      sumC += Math.hypot(a[i], b[i]);
+      cnt++;
+    }
   }
   sL.sort((x, y) => x - y);
   const p02 = sL[(sL.length * 0.02) | 0] ?? 8;
@@ -75,16 +124,19 @@ function gradeAndSharpen(L, a, b, w, h) {
 }
 
 /** 2. 極細 1px 描邊銳利收縮 */
-function collapseMicroOutline(L, a, b, w, h) {
+function collapseMicroOutline(L, a, b, w, h, opaqueMask = null) {
   const n = w * h;
   const oL = new Float32Array(L), oA = new Float32Array(a), oB = new Float32Array(b);
   for (let y = 1; y < h - 1; y++) {
     const ro = y * w;
     for (let x = 1; x < w - 1; x++) {
-      const i = ro + x, cL = L[i];
+      const i = ro + x;
+      if (opaqueMask && !opaqueMask[i]) continue;
+      const cL = L[i];
       if (cL > 50) continue;
       let bestP = -1, bestDrop = 16;
       for (const [p1, p2] of [[i - 1, i + 1], [i - w, i + w], [i - w - 1, i + w + 1], [i - w + 1, i + w - 1]]) {
+        if (opaqueMask && (!opaqueMask[p1] || !opaqueMask[p2])) continue;
         const drop = Math.min(L[p1], L[p2]) - cL;
         if (drop > bestDrop) { bestDrop = drop; bestP = L[p1] >= L[p2] ? p1 : p2; }
       }
@@ -94,12 +146,12 @@ function collapseMicroOutline(L, a, b, w, h) {
   return { L: oL, a: oA, b: oB };
 }
 
-/** 3. Felzenszwalb-Style 圖論區域平塗分割（O(E) 計數排序 + 鄰接色面整併） */
-function graphBasedFlatSegment(L, a, b, w, h, kThreshold, minArea, mergeDelta) {
+/** 3. Felzenszwalb-Style 圖論區域平塗分割（O(E) 計數排序 + 鄰接色面整併 + 透明遮罩隔離） */
+function graphBasedFlatSegment(L, a, b, w, h, kThreshold, minArea, mergeDelta, opaqueMask = null) {
   const n = w * h;
-  const edgeCount = (w - 1) * h + w * (h - 1);
+  const maxEdges = (w - 1) * h + w * (h - 1);
   const BUCKETS = 512;
-  const uArr = new Int32Array(edgeCount), vArr = new Int32Array(edgeCount), wArr = new Uint16Array(edgeCount);
+  const uArr = new Int32Array(maxEdges), vArr = new Int32Array(maxEdges), wArr = new Uint16Array(maxEdges);
   const counts = new Int32Array(BUCKETS);
 
   let ei = 0;
@@ -113,10 +165,12 @@ function graphBasedFlatSegment(L, a, b, w, h, kThreshold, minArea, mergeDelta) {
     const ro = y * w;
     for (let x = 0; x < w; x++) {
       const i = ro + x;
-      if (x + 1 < w) pushEdge(i, i + 1);
-      if (y + 1 < h) pushEdge(i, i + w);
+      if (opaqueMask && !opaqueMask[i]) continue;
+      if (x + 1 < w && (!opaqueMask || opaqueMask[i + 1])) pushEdge(i, i + 1);
+      if (y + 1 < h && (!opaqueMask || opaqueMask[i + w])) pushEdge(i, i + w);
     }
   }
+  const edgeCount = ei;
 
   const offsets = new Int32Array(BUCKETS);
   let acc = 0;
@@ -149,9 +203,11 @@ function graphBasedFlatSegment(L, a, b, w, h, kThreshold, minArea, mergeDelta) {
 
   const remap = new Int32Array(n).fill(-1);
   const sL = [], sA = [], sB = [], rArea = [];
-  const labels = new Int32Array(n);
+  const labels = new Int32Array(n).fill(-1);
   for (let i = 0; i < n; i++) {
+    if (opaqueMask && !opaqueMask[i]) continue;
     const r = find(i);
+    if (opaqueMask && size[r] < minArea) continue; // 濾除漂浮在透明背景中的微塵噪點
     let id = remap[r];
     if (id === -1) { id = rArea.length; remap[r] = id; sL.push(0); sA.push(0); sB.push(0); rArea.push(0); }
     labels[i] = id; sL[id] += L[i]; sA[id] += a[i]; sB[id] += b[i]; rArea[id]++;
@@ -168,8 +224,11 @@ function graphBasedFlatSegment(L, a, b, w, h, kThreshold, minArea, mergeDelta) {
   for (let y = 0; y < h; y++) {
     const ro = y * w;
     for (let x = 0; x < w; x++) {
-      const i = ro + x, a0 = rFind(labels[i]);
+      const i = ro + x;
+      if (labels[i] < 0) continue;
+      const a0 = rFind(labels[i]);
       const tryM = (j) => {
+        if (labels[j] < 0) return;
         const b0 = rFind(labels[j]);
         if (a0 === b0) return;
         const d = Math.hypot(rL[a0] - rL[b0], (rA[a0] - rA[b0]) * 2.5, (rB[a0] - rB[b0]) * 2.5);
@@ -190,6 +249,7 @@ function graphBasedFlatSegment(L, a, b, w, h, kThreshold, minArea, mergeDelta) {
   const fMap = new Int32Array(m).fill(-1);
   const regions = [];
   for (let i = 0; i < n; i++) {
+    if (labels[i] < 0) continue;
     const root = rFind(labels[i]);
     let nid = fMap[root];
     if (nid === -1) { nid = regions.length; fMap[root] = nid; regions.push({ id: nid, area: rSz[root], L: rL[root], a: rA[root], b: rB[root] }); }
@@ -222,12 +282,19 @@ function absorbFaceOnRegionGraph(labels, regions, w, h) {
     const ro = y * w;
     for (let x = 0; x < w; x++) {
       const i = ro + x, c = labels[i];
+      if (c < 0) continue;
       if (x < minX[c]) minX[c] = x; if (x > maxX[c]) maxX[c] = x;
       if (y < minY[c]) minY[c] = y; if (y > maxY[c]) maxY[c] = y;
-      if (x + 1 < w) { const r = labels[i + 1]; if (r !== c) { addAdj(c, r); perim[c]++; perim[r]++; } } else perim[c]++;
-      if (y + 1 < h) { const d = labels[i + w]; if (d !== c) { addAdj(c, d); perim[c]++; perim[d]++; } } else perim[c]++;
-      if (x === 0) perim[c]++;
-      if (y === 0) perim[c]++;
+      if (x + 1 < w) {
+        const r = labels[i + 1];
+        if (r !== c) { if (r >= 0) { addAdj(c, r); perim[r]++; } perim[c]++; }
+      } else perim[c]++;
+      if (y + 1 < h) {
+        const d = labels[i + w];
+        if (d !== c) { if (d >= 0) { addAdj(c, d); perim[d]++; } perim[c]++; }
+      } else perim[c]++;
+      if (x === 0 || labels[i - 1] < 0) perim[c]++;
+      if (y === 0 || labels[i - w] < 0) perim[c]++;
     }
   }
 
@@ -338,6 +405,7 @@ function absorbFaceOnRegionGraph(labels, regions, w, h) {
   const remap = new Int32Array(m).fill(-1);
   const newRegions = [];
   for (let i = 0; i < n; i++) {
+    if (labels[i] < 0) continue;
     const target = finalMap[labels[i]];
     let nid = remap[target];
     if (nid === -1) {
@@ -405,6 +473,7 @@ function buildCrispSeamlessPolygons(labels, count, w, h, outW, outH, baseEps) {
     const ro = y * w;
     for (let x = 0; x < w; x++) {
       const c = labels[ro + x];
+      if (c < 0) continue;
       if (getP(x, y - 1) !== c) addE(c, x, y, x + 1, y);
       if (getP(x + 1, y) !== c) addE(c, x + 1, y, x + 1, y + 1);
       if (getP(x, y + 1) !== c) addE(c, x + 1, y + 1, x, y + 1);
@@ -472,8 +541,8 @@ function buildCrispSeamlessPolygons(labels, count, w, h, outW, outH, baseEps) {
             for (let p = 0; p < sa.length - 1; p++) pts.push(sa[p]);
           }
         } else {
-          let mi = 0;
-          for (let i = 1; i < ring.length; i++) if (ring[i] < ring[mi]) mi = i;
+          let mi = ji.length === 1 ? ji[0] : 0;
+          if (!ji.length) for (let i = 1; i < ring.length; i++) if (ring[i] < ring[mi]) mi = i;
           const op = (mi + (ring.length >> 1)) % ring.length;
           pts = sliceRing(mi, op).slice(0, -1).concat(sliceRing(op, mi).slice(0, -1));
         }
@@ -484,23 +553,36 @@ function buildCrispSeamlessPolygons(labels, count, w, h, outW, outH, baseEps) {
   return out;
 }
 
-/** 零參數一鍵自動構成主義幾何色塊主入口（Round 4） */
+/** 零參數一鍵自動構成主義幾何色塊主入口（支援透明 PNG 無損去背保留與幽靈白邊清零） */
 export function runAutoConstructivist(rgba, width, height, outW, outH) {
   const t0 = performance.now();
+  const n = width * height;
+  const ALPHA_CUT = 128;
+  let transparentCount = 0;
+  for (let i = 0; i < n; i++) if (rgba[(i << 2) + 3] < ALPHA_CUT) transparentCount++;
+  const hasTransparency = transparentCount > 0;
+  let opaqueMask = null;
+
   const raw = extractOklabAndLuma(rgba, width, height);
+  if (hasTransparency) {
+    opaqueMask = new Uint8Array(n);
+    for (let i = 0; i < n; i++) if (rgba[(i << 2) + 3] >= ALPHA_CUT) opaqueMask[i] = 1;
+    // 將實體邊緣色外擴進透明區，防止濾波產生黑／白暈邊並徹底消滅去背殘留幽靈白點
+    bleedOpaqueIntoTransparent(raw.L, raw.a, raw.b, opaqueMask, width, height, 6);
+  }
 
   // 1. 精準保膚清透校色 + 輕量階躍銳化
-  const graded = gradeAndSharpen(raw.L, raw.a, raw.b, width, height);
+  const graded = gradeAndSharpen(raw.L, raw.a, raw.b, width, height, opaqueMask);
 
   // 2. 極細 1px 描邊銳利收縮
-  const clean = collapseMicroOutline(graded.L, graded.a, graded.b, width, height);
+  const clean = collapseMicroOutline(graded.L, graded.a, graded.b, width, height, opaqueMask);
 
   // 3. 兩輪輕量保邊平塗（抹平柔光漸層，保留所有細部銳邊）
   const flat = guidedFilter3Ch(clean.L, clean.a, clean.b, width, height, 2, 2, 13);
 
-  // 4. 圖論區域平塗分割
+  // 4. 圖論區域平塗分割（透明區隔離且過濾漂浮微塵）
   const minArea = Math.max(10, Math.round(width * height * 0.000032));
-  const seg = graphBasedFlatSegment(flat.L, flat.a, flat.b, width, height, 98, minArea, 5.8);
+  const seg = graphBasedFlatSegment(flat.L, flat.a, flat.b, width, height, 98, minArea, 5.8, opaqueMask);
 
   // 5. 區域鄰接圖精準無臉化（絕不誤殺金髮與氣球）
   const { labels, regions } = absorbFaceOnRegionGraph(seg.labels, seg.regions, width, height);
@@ -524,7 +606,8 @@ export function runAutoConstructivist(rgba, width, height, outW, outH) {
     kind: 'facet',
     width: outW,
     height: outH,
-    bgColor: shapes[0]?.fill || '#F7F7FA',
+    bgColor: hasTransparency ? 'transparent' : (shapes[0]?.fill || '#F7F7FA'),
+    hasTransparency,
     shapes,
     paperGrain: 0,
     metrics: {

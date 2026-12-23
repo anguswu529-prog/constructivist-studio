@@ -39,7 +39,8 @@ export function exportSceneToSvg(scene) {
       })
       .filter(Boolean)
       .join('\n    ');
-    return `<?xml version="1.0" encoding="UTF-8"?>\n<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${w} ${h}" width="${w}" height="${h}" shape-rendering="geometricPrecision">\n  ${gDef ? `<defs>${gDef}</defs>` : ''}\n  <rect width="${w}" height="${h}" fill="${scene.bgColor}"/>\n  <g id="layer-color-facets" stroke-linejoin="miter">\n    ${paths}\n  </g>\n  ${gRect}\n</svg>`;
+    const bgRect = scene.bgColor && scene.bgColor !== 'transparent' ? `\n  <rect width="${w}" height="${h}" fill="${scene.bgColor}"/>` : '';
+    return `<?xml version="1.0" encoding="UTF-8"?>\n<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${w} ${h}" width="${w}" height="${h}" shape-rendering="geometricPrecision">\n  ${gDef ? `<defs>${gDef}</defs>` : ''}${bgRect}\n  <g id="layer-color-facets" stroke-linejoin="miter">\n    ${paths}\n  </g>\n  ${gRect}\n</svg>`;
   }
 
   const { palette, layout, subject } = scene;

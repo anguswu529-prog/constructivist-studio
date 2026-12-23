@@ -107,7 +107,11 @@ export function renderFacetScene(canvas, scene, wireframe = false) {
   if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
   const ctx = canvas.getContext('2d');
   ctx.save();
-  ctx.fillStyle = bgColor; ctx.fillRect(0, 0, w, h);
+  ctx.clearRect(0, 0, w, h);
+  if (bgColor && bgColor !== 'transparent') {
+    ctx.fillStyle = bgColor;
+    ctx.fillRect(0, 0, w, h);
+  }
   ctx.lineJoin = 'miter';
   const wireW = Math.max(1, Math.min(w, h) * 0.0014);
   for (const s of shapes) {
