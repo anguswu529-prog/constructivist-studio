@@ -40,8 +40,12 @@ const dom = {
 
 try {
   state.gpu = new WatercolorKintsugiGPU(dom.canvas);
-} catch {
+} catch (err) {
+  console.error('WebGL2 init failed:', err);
   state.gpu = null;
+  const fresh = dom.canvas.cloneNode(false);
+  dom.canvas.replaceWith(fresh);
+  dom.canvas = fresh;
 }
 
 const fitDims = (img, maxSide) => {

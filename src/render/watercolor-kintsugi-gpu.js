@@ -259,50 +259,77 @@ void main() {
   vec3 paperTint = vec3(0.985, 0.968, 0.925);
   watercolor = mix(watercolor, watercolor * paperTint, 0.45 + 0.35 * smoothstep(0.65, 0.98, luma));
 
-  // 3. 解析度自適應流場法線 FDoG 抽取清晰飽滿的 24K 金繕描金脊線（遠看一眼可見！）
+  // 3. 僅於「水彩平滑層 uWash」執行法線方向 FDoG（徹底根除原圖噪點、碎繡與雜亂短線！）
   vec4 t = texture(uTensor, wetUv);
   float jxx = t.x, jxy = t.y, jyy = t.z;
   float td = jxx - jyy;
   float disc = sqrt(max(0.0, td * td + 4.0 * jxy * jxy));
   float aniso = (jxx + jyy > 1e-6) ? clamp(disc / (jxx + jyy), 0.0, 1.0) : 0.0;
-  float phi = 0.5 * atan(2.0 * jxy, td);
-  vec2 nDir = vec2(cos(phi), sin(phi)) * uTexel * (1.15 * uStep);
+  float phi = 0.5 * atan(2.0 * jxy, td); // 梯度法線角
+  vec2 nDir = vec2(cos(phi), sin(phi)) * uTexel * (1.25 * uStep);
 
   float gSmall = 0.0, gLarge = 0.0, wS = 0.0, wL = 0.0;
   for (int k = -4; k <= 4; k++) {
     float fk = float(k);
-    vec3 sCol = texture(uOrig, clamp(wetUv + nDir * fk, 0.0, 1.0)).rgb;
+    vec3 sCol = texture(uWash, clamp(wetUv + nDir * fk, 0.0, 1.0)).rgb;
     float sl = dot(sCol, vec3(0.2126, 0.7152, 0.0722));
-    float ws = exp(-0.5 * (fk * fk) / 1.45);
-    float wl = exp(-0.5 * (fk * fk) / 5.4);
+    float ws = exp(-0.5 * (fk * fk) / 1.35);
+    float wl = exp(-0.5 * (fk * fk) / 5.2);
     gSmall += sl * ws; wS += ws;
     gLarge += sl * wl; wL += wl;
   }
-  float dog = (gLarge / wL) - (gSmall / wS);
+  float dog = max(0.0, (gLarge / wL) - (gSmall / wS));
 
-  // 同步抓取水彩大色塊主交界，讓深淺布料／髮束交界鑲上清晰金繕線
-  vec3 cPlus = texture(uWash, clamp(wetUv + nDir * 1.6, 0.0, 1.0)).rgb;
-  vec3 cMinus = texture(uWash, clamp(wetUv - nDir * 1.6, 0.0, 1.0)).rgb;
-  float colJump = length(cPlus - cMinus);
+  // 主色塊大結構交界（只保留強烈主結構跳躍，濾除碎微紋理）
+  vec3 cPlus = texture(uWash, clamp(wetUv + nDir * 1.5, 0.0, 1.0)).rgb;
+  vec3 cMinus = texture(uWash, clamp(wetUv - nDir * 1.5, 0.0, 1.0)).rgb;
+  float colJump = smoothstep(0.16, 0.45, length(cPlus - cMinus));
 
-  float rawRidge = max(dog * 3.8, colJump * 0.58) * (0.35 + 0.65 * aniso);
-  float faceSuppress = 1.0 - skin * 0.80;
-  float goldMask = smoothstep(0.095, 0.235, rawRidge * faceSuppress) * alpha;
+  // 嚴格各向異性門檻（只沿長程連貫流場起筆，杜絕短亂線）
+  float flowGate = smoothstep(0.28, 0.72, aniso);
+  float rawRidge = max(dog * 3.4, colJump * 0.48) * flowGate;
+  float faceSuppress = 1.0 - skin * 0.85;
+  float goldRaw = smoothstep(0.12, 0.30, rawRidge * faceSuppress) * alpha;
 
-  // 角色透明外輪廓清晰描金勾邊（2~3px 漆金鑲邊）
-  float aP = texture(uWash, clamp(vUv + nDir * 1.5, 0.0, 1.0)).a;
-  float aM = texture(uWash, clamp(vUv - nDir * 1.5, 0.0, 1.0)).a;
-  float silEdge = smoothstep(0.18, 0.72, abs(aP - aM)) * alpha * (1.0 - skin * 0.45) * 0.92;
-
-  // 琳派金箔砂子（Sunago）：沿高對比邊緣散落極少量微閃金塵
-  float dustZone = smoothstep(0.18, 0.55, edgePool) * (1.0 - skin) * alpha;
-  float dustNoise = hash21(floor(px * 0.55));
-  float goldDust = step(0.968, dustNoise) * dustZone * 0.85;
-
-  goldMask = clamp(max(max(goldMask, silEdge), goldDust), 0.0, 1.0);
+  // 角色透明外輪廓俐落單線描金
+  float aP = texture(uWash, clamp(vUv + nDir * 1.3, 0.0, 1.0)).a;
+  float aM = texture(uWash, clamp(vUv - nDir * 1.3, 0.0, 1.0)).a;
+  float silEdge = smoothstep(0.20, 0.75, abs(aP - aM)) * alpha * (1.0 - skin * 0.45) * 0.90;
 
   oWash = vec4(watercolor, alpha);
-  oGold = vec4(goldMask, cos(phi) * 0.5 + 0.5, sin(phi) * 0.5 + 0.5, paper);
+  oGold = vec4(clamp(max(goldRaw, silEdge), 0.0, 1.0), cos(phi) * 0.5 + 0.5, sin(phi) * 0.5 + 0.5, paper);
+}`;
+
+const FS_GOLD_FLOW = `#version 300 es
+precision highp float;
+in vec2 vUv;
+uniform sampler2D uGold;
+uniform vec2 uTexel;
+uniform float uStep;
+out vec4 oCol;
+
+void main() {
+  // Kang et al. 切線流場積分（Flow-Aligned LIC）：沿筆觸切線平滑串接金線、自動消滅孤立雜點與毛躁碎線
+  vec4 c0 = texture(uGold, vUv);
+  vec2 nDir = normalize((c0.gb * 2.0 - 1.0) + vec2(1e-5));
+  vec2 tDir = vec2(-nDir.y, nDir.x) * uTexel * (1.45 * uStep);
+
+  float acc = 0.0, wSum = 0.0;
+  for (int k = -5; k <= 5; k++) {
+    float fk = float(k);
+    float w = exp(-0.5 * (fk * fk) / 6.5);
+    vec4 s = texture(uGold, clamp(vUv + tDir * fk, 0.0, 1.0));
+    // 僅與方向一致之鄰近脊線串接，防止垂直雜線互相污染
+    vec2 sn = normalize((s.gb * 2.0 - 1.0) + vec2(1e-5));
+    float align = abs(dot(nDir, sn));
+    float wk = w * smoothstep(0.45, 0.85, align);
+    acc += s.r * wk;
+    wSum += wk;
+  }
+  float flowVal = acc / max(wSum, 1e-5);
+  // 俐落收邊：長連貫主金線飽滿浮現，短斷雜訊自動歸零
+  float cleanGold = smoothstep(0.24, 0.48, flowVal);
+  oCol = vec4(cleanGold, c0.g, c0.b, c0.a);
 }`;
 
 const FS_COMPOSITE = `#version 300 es
@@ -436,6 +463,7 @@ export class WatercolorKintsugiGPU {
       blur: linkProgram(gl, VS, FS_BLUR),
       kuwahara: linkProgram(gl, VS, FS_KUWAHARA),
       wcGold: linkProgram(gl, VS, FS_WATERCOLOR_GOLD),
+      goldFlow: linkProgram(gl, VS, FS_GOLD_FLOW),
       comp: linkProgram(gl, VS, FS_COMPOSITE),
     };
     this.srcTex = gl.createTexture();
@@ -464,6 +492,7 @@ export class WatercolorKintsugiGPU {
     const kB = makeTarget(gl, w, h);
     const wash = makeTarget(gl, w, h);
     const gold = makeTarget(gl, w, h);
+    const goldClean = makeTarget(gl, w, h);
 
     // 多重輸出 FBO（同時寫入 wash 與 gold）
     const mrtFbo = gl.createFramebuffer();
@@ -473,7 +502,7 @@ export class WatercolorKintsugiGPU {
     gl.drawBuffers([gl.COLOR_ATTACHMENT0, gl.COLOR_ATTACHMENT1]);
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
 
-    this.targets = { prep, tA, tB, kA, kB, wash, gold, mrt: { fbo: mrtFbo } };
+    this.targets = { prep, tA, tB, kA, kB, wash, gold, goldClean, mrt: { fbo: mrtFbo } };
     this.width = w;
     this.height = h;
   }
@@ -507,7 +536,7 @@ export class WatercolorKintsugiGPU {
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, imageSource);
 
     const tx = 1 / outW, ty = 1 / outH;
-    const { prep, tA, tB, kA, kB, mrt } = this.targets;
+    const { prep, tA, tB, kA, kB, gold, goldClean, mrt } = this.targets;
 
     // Pass 1: Alpha 淨化外擴＋水彩預校色
     gl.useProgram(this.progs.prep);
@@ -585,6 +614,14 @@ export class WatercolorKintsugiGPU {
     gl.uniform1f(gl.getUniformLocation(this.progs.wcGold, 'uStep'), scaleStep);
     this._draw(this.progs.wcGold, mrt.fbo, outW, outH);
 
+    // Pass 4.5: 切線流場積分清洗金線（消除毛躁碎點，串接成俐落連續的書法描金筆觸）
+    gl.useProgram(this.progs.goldFlow);
+    gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, gold.tex);
+    gl.uniform1i(gl.getUniformLocation(this.progs.goldFlow, 'uGold'), 0);
+    gl.uniform2f(gl.getUniformLocation(this.progs.goldFlow, 'uTexel'), tx, ty);
+    gl.uniform1f(gl.getUniformLocation(this.progs.goldFlow, 'uStep'), scaleStep);
+    this._draw(this.progs.goldFlow, goldClean.fbo, outW, outH);
+
     this.hasBaked = true;
     this.renderComposite(this.lightPos[0], this.lightPos[1]);
     return { totalMs: performance.now() - t0, width: outW, height: outH };
@@ -594,10 +631,10 @@ export class WatercolorKintsugiGPU {
     if (!this.hasBaked || !this.targets) return;
     this.lightPos = [lx, ly];
     const gl = this.gl;
-    const { wash, gold } = this.targets;
+    const { wash, goldClean } = this.targets;
     gl.useProgram(this.progs.comp);
     gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, wash.tex);
-    gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, gold.tex);
+    gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, goldClean.tex);
     gl.uniform1i(gl.getUniformLocation(this.progs.comp, 'uWash'), 0);
     gl.uniform1i(gl.getUniformLocation(this.progs.comp, 'uGold'), 1);
     gl.uniform2f(gl.getUniformLocation(this.progs.comp, 'uLightPos'), lx, ly);
