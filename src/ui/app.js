@@ -70,7 +70,7 @@ function processImage(img, name) {
   // 讓瀏覽器先渲染進度提示再執行高解析純數學轉換
   requestAnimationFrame(() => setTimeout(() => {
     try {
-      const work = fitDims(img, 1024);
+      const work = fitDims(img, 1280);
       const out = fitDims(img, 1800);
       const off = document.createElement('canvas');
       off.width = work.w; off.height = work.h;

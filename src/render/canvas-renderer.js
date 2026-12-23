@@ -113,6 +113,7 @@ export function renderFacetScene(canvas, scene, wireframe = false) {
     ctx.fillRect(0, 0, w, h);
   }
   ctx.lineJoin = 'miter';
+  ctx.miterLimit = 2.5;
   const wireW = Math.max(1, Math.min(w, h) * 0.0014);
   for (const s of shapes) {
     ctx.beginPath();

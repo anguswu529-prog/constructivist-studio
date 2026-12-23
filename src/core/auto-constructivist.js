@@ -27,9 +27,30 @@ function isSkinColor(L, a, b) {
   return b <= a * 1.28 + 1.4;
 }
 
-/** 0. 透明背景邊緣色彩外擴（避免後續濾波將透明空值滲色為黑邊或白邊） */
-function bleedOpaqueIntoTransparent(L, a, b, opaqueMask, w, h, passes = 6) {
+/** 0. 透明背景邊緣色彩外擴與外輪廓暗邊去污（消除透明 PNG 濾波暈邊與鋸齒黑牙） */
+function bleedOpaqueIntoTransparent(L, a, b, opaqueMask, rgba, w, h, passes = 6) {
   const n = w * h;
+  // 先將最外圈半透明暗邊（160 <= alpha < 245 且明顯暗於內側實心像素）替換為內側實心色，消滅蕾絲外框黑齒
+  const rimFixL = new Float32Array(L), rimFixA = new Float32Array(a), rimFixB = new Float32Array(b);
+  for (let y = 1; y < h - 1; y++) {
+    const ro = y * w;
+    for (let x = 1; x < w - 1; x++) {
+      const i = ro + x;
+      if (!opaqueMask[i]) continue;
+      const al = rgba[(i << 2) + 3];
+      if (al >= 245) continue;
+      let bestI = -1, bestA = al;
+      for (const nb of [i - 1, i + 1, i - w, i + w]) {
+        const na = rgba[(nb << 2) + 3];
+        if (opaqueMask[nb] && na > bestA + 12) { bestA = na; bestI = nb; }
+      }
+      if (bestI >= 0 && L[bestI] - L[i] > 10) {
+        rimFixL[i] = L[bestI]; rimFixA[i] = a[bestI]; rimFixB[i] = b[bestI];
+      }
+    }
+  }
+  L.set(rimFixL); a.set(rimFixA); b.set(rimFixB);
+
   let filled = Uint8Array.from(opaqueMask);
   let sumL = 0, sumA = 0, sumB = 0, cnt = 0;
   for (let i = 0; i < n; i++) {
@@ -123,27 +144,38 @@ function gradeAndSharpen(L, a, b, w, h, opaqueMask = null) {
   return { L: oL, a: oA, b: oB };
 }
 
-/** 2. 極細 1px 描邊銳利收縮 */
+/** 2. 1px 全域描邊＋白底／膚色上之 2px 黑線銳利收縮（清除白蕾絲與臉頰碎黑線，完整保留深色服裝與飾品） */
 function collapseMicroOutline(L, a, b, w, h, opaqueMask = null) {
-  const n = w * h;
-  const oL = new Float32Array(L), oA = new Float32Array(a), oB = new Float32Array(b);
-  for (let y = 1; y < h - 1; y++) {
-    const ro = y * w;
-    for (let x = 1; x < w - 1; x++) {
-      const i = ro + x;
-      if (opaqueMask && !opaqueMask[i]) continue;
-      const cL = L[i];
-      if (cL > 50) continue;
-      let bestP = -1, bestDrop = 16;
-      for (const [p1, p2] of [[i - 1, i + 1], [i - w, i + w], [i - w - 1, i + w + 1], [i - w + 1, i + w - 1]]) {
-        if (opaqueMask && (!opaqueMask[p1] || !opaqueMask[p2])) continue;
-        const drop = Math.min(L[p1], L[p2]) - cL;
-        if (drop > bestDrop) { bestDrop = drop; bestP = L[p1] >= L[p2] ? p1 : p2; }
+  let cL = Float32Array.from(L), cA = Float32Array.from(a), cB = Float32Array.from(b);
+  for (const r of [1, 2]) {
+    const oL = new Float32Array(cL), oA = new Float32Array(cA), oB = new Float32Array(cB);
+    const rw = r * w;
+    for (let y = r; y < h - r; y++) {
+      const ro = y * w;
+      for (let x = r; x < w - r; x++) {
+        const i = ro + x;
+        if (opaqueMask && !opaqueMask[i]) continue;
+        const lv = cL[i];
+        if (lv > (r === 1 ? 50 : 38)) continue;
+        let bestP = -1, bestDrop = r === 1 ? 16 : 36;
+        for (const [p1, p2] of [
+          [i - r, i + r],
+          [i - rw, i + rw],
+          [i - rw - r, i + rw + r],
+          [i - rw + r, i + rw - r],
+        ]) {
+          if (opaqueMask && (!opaqueMask[p1] || !opaqueMask[p2])) continue;
+          const minSide = Math.min(cL[p1], cL[p2]);
+          if (r === 2 && minSide < 72) continue; // 2px 收縮僅作用於亮白蕾絲／淺膚上之細黑線
+          const drop = minSide - lv;
+          if (drop > bestDrop) { bestDrop = drop; bestP = cL[p1] >= cL[p2] ? p1 : p2; }
+        }
+        if (bestP >= 0) { oL[i] = cL[bestP]; oA[i] = cA[bestP]; oB[i] = cB[bestP]; }
       }
-      if (bestP >= 0) { oL[i] = L[bestP]; oA[i] = a[bestP]; oB[i] = b[bestP]; }
     }
+    cL = oL; cA = oA; cB = oB;
   }
-  return { L: oL, a: oA, b: oB };
+  return { L: cL, a: cA, b: cB };
 }
 
 /** 3. Felzenszwalb-Style 圖論區域平塗分割（O(E) 計數排序 + 鄰接色面整併 + 透明遮罩隔離） */
@@ -425,15 +457,103 @@ function absorbFaceOnRegionGraph(labels, regions, w, h) {
   return { labels, regions: newRegions };
 }
 
-/** 固定端點共享弧線 Laplacian 平滑（消除像素樓梯鋸齒，維持 100% 密合零裂縫） */
-function smoothSharedArc(pts, passes = 2) {
-  if (pts.length <= 3) return pts;
+/** 4.5 區域圖殘留細線碎點清洗（吸收蕾絲碎黑線、毛邊微點與扭曲細條，維持乾淨大色面） */
+function cleanSpecklesOnRegionGraph(labels, regions, w, h) {
+  const n = w * h;
+  const m = regions.length;
+  if (m <= 2) return { labels, regions };
+
+  const adj = Array.from({ length: m }, () => new Map());
+  const perim = new Int32Array(m);
+  const addAdj = (u, v) => {
+    adj[u].set(v, (adj[u].get(v) || 0) + 1);
+    adj[v].set(u, (adj[v].get(u) || 0) + 1);
+  };
+  for (let y = 0; y < h; y++) {
+    const ro = y * w;
+    for (let x = 0; x < w; x++) {
+      const i = ro + x, c = labels[i];
+      if (c < 0) continue;
+      if (x + 1 < w) {
+        const r = labels[i + 1];
+        if (r !== c) { if (r >= 0) { addAdj(c, r); perim[r]++; } perim[c]++; }
+      } else perim[c]++;
+      if (y + 1 < h) {
+        const d = labels[i + w];
+        if (d !== c) { if (d >= 0) { addAdj(c, d); perim[d]++; } perim[c]++; }
+      } else perim[c]++;
+      if (x === 0 || labels[i - 1] < 0) perim[c]++;
+      if (y === 0 || labels[i - w] < 0) perim[c]++;
+    }
+  }
+
+  const par = Int32Array.from({ length: m }, (_, i) => i);
+  const find = (x) => { while (par[x] !== x) { par[x] = par[par[x]]; x = par[x]; } return x; };
+  const tinyLimit = Math.max(12, Math.round(n * 0.000032));
+  const thinLimit = Math.max(26, Math.round(n * 0.000085));
+
+  for (let u = 0; u < m; u++) {
+    const r = regions[u];
+    if (r.area > thinLimit) continue;
+    const thinness = (perim[u] * perim[u]) / Math.max(1, r.area);
+    const chroma = Math.hypot(r.a, r.b);
+    // 精準僅清除極薄殘留黑線段（薄長比高且暗低彩）與極微黑點，完整保留蝴蝶結、鈕扣與小飾品
+    const isThinResidue = thinness > 54 && r.area <= thinLimit && r.L < 48 && chroma < 12;
+    const isDarkSpeck = r.area <= tinyLimit && r.L < 36 && chroma < 8;
+    if (!isThinResidue && !isDarkSpeck) continue;
+
+    let bestV = -1, bestScore = -1e9;
+    for (const [v, touch] of adj[u].entries()) {
+      const rv = find(v);
+      if (rv === u || regions[rv].area <= r.area) continue;
+      const dist = Math.hypot(r.L - regions[rv].L, (r.a - regions[rv].a) * 2.2, (r.b - regions[rv].b) * 2.2);
+      const score = touch * 2.5 - dist * 0.65;
+      if (score > bestScore) { bestScore = score; bestV = rv; }
+    }
+    if (bestV >= 0) par[u] = bestV;
+  }
+
+  const remap = new Int32Array(m).fill(-1);
+  const newRegions = [];
+  for (let i = 0; i < n; i++) {
+    if (labels[i] < 0) continue;
+    const root = find(labels[i]);
+    let nid = remap[root];
+    if (nid === -1) {
+      nid = newRegions.length;
+      remap[root] = nid;
+      const rr = regions[root];
+      newRegions.push({ id: nid, area: 0, L: rr.L, a: rr.a, b: rr.b });
+    }
+    labels[i] = nid;
+    newRegions[nid].area++;
+  }
+  return { labels, regions: newRegions };
+}
+
+/** 固定端點＋尖角鎖定共享弧線平滑（消除像素樓梯與扭曲毛邊，同時完整保留髮尖、手指與蝴蝶結銳角） */
+function smoothSharedArc(pts, passes = 3, preserveCorners = true) {
+  const len = pts.length;
+  if (len <= 3) return pts;
+  const locked = new Uint8Array(len);
+  locked[0] = 1;
+  locked[len - 1] = 1;
+  if (preserveCorners && len >= 9) {
+    const k = 3;
+    for (let i = k; i < len - k; i++) {
+      const ax = pts[i][0] - pts[i - k][0], ay = pts[i][1] - pts[i - k][1];
+      const bx = pts[i + k][0] - pts[i][0], by = pts[i + k][1] - pts[i][1];
+      const la = Math.hypot(ax, ay), lb = Math.hypot(bx, by);
+      if (la > 1 && lb > 1 && (ax * bx + ay * by) / (la * lb) < 0.35) locked[i] = 1;
+    }
+  }
   let cur = pts;
   for (let p = 0; p < passes; p++) {
-    const next = new Array(cur.length);
+    const next = new Array(len);
     next[0] = cur[0];
-    next[cur.length - 1] = cur[cur.length - 1];
-    for (let i = 1; i < cur.length - 1; i++) {
+    next[len - 1] = cur[len - 1];
+    for (let i = 1; i < len - 1; i++) {
+      if (locked[i]) { next[i] = cur[i]; continue; }
       next[i] = [
         cur[i - 1][0] * 0.25 + cur[i][0] * 0.5 + cur[i + 1][0] * 0.25,
         cur[i - 1][1] * 0.25 + cur[i][1] * 0.5 + cur[i + 1][1] * 0.25,
@@ -444,16 +564,18 @@ function smoothSharedArc(pts, passes = 2) {
   return cur;
 }
 
-/** 5. 弧長自適應無縫多邊形化（先弧線平滑再直切，呈現向量鋼筆俐落幾何邊） */
+/** 5. 外輪廓高保真＋內部俐落幾何雙軌無縫多邊形化（杜絕手指／髮絲扭曲，同時呈現鋼筆向量質感） */
 function buildCrispSeamlessPolygons(labels, count, w, h, outW, outH, baseEps) {
   const gw = w + 1, gh = h + 1;
   const vKey = (x, y) => y * gw + x;
   const getP = (x, y) => (x < 0 || y < 0 || x >= w || y >= h ? -1 : labels[y * w + x]);
 
   const isJ = new Uint8Array(gw * gh);
+  const isOuterV = new Uint8Array(gw * gh);
   for (let y = 0; y < gh; y++) {
     for (let x = 0; x < gw; x++) {
       const a = getP(x - 1, y - 1), b = getP(x, y - 1), c = getP(x - 1, y), d = getP(x, y);
+      if (a < 0 || b < 0 || c < 0 || d < 0) isOuterV[vKey(x, y)] = 1;
       let u = 1;
       if (b !== a) u++;
       if (c !== a && c !== b) u++;
@@ -486,12 +608,21 @@ function buildCrispSeamlessPolygons(labels, count, w, h, outW, outH, baseEps) {
     const f = keys[0], l = keys[keys.length - 1];
     const rev = f > l || (f === l && keys[1] > keys[keys.length - 2]);
     const ck = rev ? keys.slice().reverse() : keys;
-    const cid = `${ck[0]}_${ck[ck.length - 1]}_${ck.length}_${ck[ck.length >> 1]}`;
+    const midK = ck[ck.length >> 1];
+    const cid = `${ck[0]}_${ck[ck.length - 1]}_${ck.length}_${midK}`;
     let s = arcCache.get(cid);
     if (!s) {
       const rawPts = ck.map((k) => [k % gw, (k / gw) | 0]);
-      const smoothed = smoothSharedArc(rawPts, 2);
-      const arcEps = ck.length > 75 ? baseEps * 2.0 : ck.length > 26 ? baseEps * 1.2 : baseEps * 0.62;
+      // 判定是否為角色外輪廓弧線：外輪廓採高精度保真（保護手指、呆毛、鞋型零變形），內部色塊採俐落幾何平直
+      const onOuter = isOuterV[midK] === 1 && isOuterV[ck[1]] === 1;
+      const smoothed = smoothSharedArc(rawPts, onOuter ? 2 : 3, true);
+      const arcEps = onOuter
+        ? Math.min(0.62, baseEps * 0.55)
+        : ck.length > 85
+          ? baseEps * 1.35
+          : ck.length > 28
+            ? baseEps * 0.95
+            : baseEps * 0.55;
       s = dpSimplify(smoothed, arcEps).map(([x, y]) => [x * sx, y * sy]);
       arcCache.set(cid, s);
     }
@@ -553,11 +684,11 @@ function buildCrispSeamlessPolygons(labels, count, w, h, outW, outH, baseEps) {
   return out;
 }
 
-/** 零參數一鍵自動構成主義幾何色塊主入口（支援透明 PNG 無損去背保留與幽靈白邊清零） */
+/** 零參數一鍵自動構成主義幾何色塊主入口（支援透明 PNG 無損去背保留、高保真外輪廓與碎點防扭曲） */
 export function runAutoConstructivist(rgba, width, height, outW, outH) {
   const t0 = performance.now();
   const n = width * height;
-  const ALPHA_CUT = 128;
+  const ALPHA_CUT = 160;
   let transparentCount = 0;
   for (let i = 0; i < n; i++) if (rgba[(i << 2) + 3] < ALPHA_CUT) transparentCount++;
   const hasTransparency = transparentCount > 0;
@@ -567,14 +698,14 @@ export function runAutoConstructivist(rgba, width, height, outW, outH) {
   if (hasTransparency) {
     opaqueMask = new Uint8Array(n);
     for (let i = 0; i < n; i++) if (rgba[(i << 2) + 3] >= ALPHA_CUT) opaqueMask[i] = 1;
-    // 將實體邊緣色外擴進透明區，防止濾波產生黑／白暈邊並徹底消滅去背殘留幽靈白點
-    bleedOpaqueIntoTransparent(raw.L, raw.a, raw.b, opaqueMask, width, height, 6);
+    // 將實體邊緣色外擴進透明區並去污外輪廓半透明黑邊
+    bleedOpaqueIntoTransparent(raw.L, raw.a, raw.b, opaqueMask, rgba, width, height, 6);
   }
 
   // 1. 精準保膚清透校色 + 輕量階躍銳化
   const graded = gradeAndSharpen(raw.L, raw.a, raw.b, width, height, opaqueMask);
 
-  // 2. 極細 1px 描邊銳利收縮
+  // 2. 多寬度 1~2px 動漫描邊銳利收縮
   const clean = collapseMicroOutline(graded.L, graded.a, graded.b, width, height, opaqueMask);
 
   // 3. 兩輪輕量保邊平塗（抹平柔光漸層，保留所有細部銳邊）
@@ -584,11 +715,12 @@ export function runAutoConstructivist(rgba, width, height, outW, outH) {
   const minArea = Math.max(10, Math.round(width * height * 0.000032));
   const seg = graphBasedFlatSegment(flat.L, flat.a, flat.b, width, height, 98, minArea, 5.8, opaqueMask);
 
-  // 5. 區域鄰接圖精準無臉化（絕不誤殺金髮與氣球）
-  const { labels, regions } = absorbFaceOnRegionGraph(seg.labels, seg.regions, width, height);
+  // 5. 區域鄰接圖精準無臉化 + 殘留細線碎點清洗
+  const faced = absorbFaceOnRegionGraph(seg.labels, seg.regions, width, height);
+  const { labels, regions } = cleanSpecklesOnRegionGraph(faced.labels, faced.regions, width, height);
 
-  // 6. 共享弧線平滑＋弧長自適應直邊多邊形化
-  const baseEps = Math.max(0.85, Math.min(width, height) * 0.0017);
+  // 6. 雙軌共享弧線尖角鎖定平滑＋外輪廓高保真／內部俐落幾何折線化
+  const baseEps = Math.max(0.75, Math.min(width, height) * 0.00145);
   const subpathsList = buildCrispSeamlessPolygons(labels, regions.length, width, height, outW, outH, baseEps);
 
   let vertexCount = 0;
