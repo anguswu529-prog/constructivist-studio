@@ -7,7 +7,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;700&family=Noto+Sans+TC:wght@400;500;700;900&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="./styles/main.css?v=4">
+  <link rel="stylesheet" href="./styles/main.css?v=5">
 </head>
 <body>
   <header class="masthead">
@@ -15,19 +15,12 @@
       <span class="brand-wedge" aria-hidden="true"></span>
       <div class="brand-titles">
         <h1>構成主義影像工坊</h1>
-        <p class="brand-meta">ALGORITHMIC PRINT STUDIO // DUAL ENGINE</p>
+        <p class="brand-meta">ALGORITHMIC PRINT STUDIO // DUAL ENGINE + WEBGL2</p>
       </div>
     </div>
 
     <div class="masthead-actions">
-      <div class="sample-strip" role="group" aria-label="內建示範圖片">
-        <span class="strip-label">範例</span>
-        <button type="button" class="btn-chip" data-sample="starlight">星光立繪</button>
-        <button type="button" class="btn-chip" data-sample="tower">鋼鐵高塔</button>
-        <button type="button" class="btn-chip" data-sample="portrait">雕塑側面像</button>
-        <button type="button" class="btn-chip" data-sample="locomotive">蒸汽機車</button>
-      </div>
-
+      <div id="sample-strip" class="sample-strip" role="group" aria-label="內建示範圖片"></div>
       <label class="btn-upload" for="file-input">
         <span>載入圖片</span>
         <input type="file" id="file-input" accept="image/*" class="sr-only">
@@ -36,7 +29,6 @@
   </header>
 
   <main class="workspace">
-    <!-- 左側：主預覽畫布與演算法視圖切換 -->
     <section class="stage-pane" aria-label="影像畫布與演算法遙測">
       <div class="stage-toolbar">
         <div class="view-tabs" role="tablist" aria-label="檢視模式">
@@ -56,33 +48,10 @@
         </div>
       </div>
 
-      <footer class="telemetry-bar" aria-live="polite">
-        <div class="metric-cell">
-          <span id="l-m1" class="metric-label">幾何色塊數</span>
-          <strong id="m-1" class="metric-val">--</strong>
-        </div>
-        <div class="metric-cell">
-          <span id="l-m2" class="metric-label">色彩階數</span>
-          <strong id="m-2" class="metric-val">--</strong>
-        </div>
-        <div class="metric-cell">
-          <span id="l-m3" class="metric-label">拓撲頂點數</span>
-          <strong id="m-3" class="metric-val">--</strong>
-        </div>
-        <div class="metric-cell">
-          <span id="l-m4" class="metric-label">平均邊數</span>
-          <strong id="m-4" class="metric-val">--</strong>
-        </div>
-        <div class="metric-cell">
-          <span id="l-m5" class="metric-label">運算耗時</span>
-          <strong id="m-5" class="metric-val">--</strong>
-        </div>
-      </footer>
+      <footer class="telemetry-bar" aria-live="polite" id="telemetry-bar"></footer>
     </section>
 
-    <!-- 右側：雙模式演算法參數面板 -->
     <aside class="control-pane" aria-label="演算法控制面板">
-      <!-- 頂部固定一級雙模式切換器 -->
       <div class="mode-switcher" role="group" aria-label="核心風格模式切換">
         <button type="button" class="mode-btn is-active" data-engine="facet" aria-pressed="true">
           <span class="mode-name">幾何色塊</span>
@@ -94,221 +63,11 @@
         </button>
       </div>
 
-      <div class="control-scroll">
-        <!-- ==================== 模式一：幾何色塊（單純轉換色塊・不增減） ==================== -->
-        <div id="facet-controls" class="mode-panel">
-          <section class="panel-block">
-            <h2 class="block-title"><span class="index-tag">01</span> 幾何色塊風格預設</h2>
-            <div id="facet-preset-grid" class="preset-grid"></div>
-          </section>
+      <div class="control-scroll" id="control-scroll"></div>
 
-          <section class="panel-block">
-            <h2 class="block-title"><span class="index-tag">02</span> 色彩與平塗淨化</h2>
-
-            <div class="field-row">
-              <label for="facet-color-mode">色調保留策略</label>
-              <select id="facet-color-mode" class="select-input">
-                <option value="vivid">清透增豔原色（推薦）</option>
-                <option value="original">忠實還原原圖色調</option>
-                <option value="palette">映射至構成主義色票</option>
-              </select>
-            </div>
-
-            <div id="facet-palette-wrap" class="is-hidden">
-              <div class="sub-label">選擇對應色票（不增減原圖元素）</div>
-              <div id="facet-palette-grid" class="palette-grid"></div>
-            </div>
-
-            <div class="slider-field">
-              <div class="slider-head">
-                <label for="facet-colors">色塊色階數量</label>
-                <output id="val-facet-colors" for="facet-colors">18 色</output>
-              </div>
-              <input type="range" id="facet-colors" min="6" max="34" step="1" value="18">
-            </div>
-
-            <div class="slider-field">
-              <div class="slider-head">
-                <label for="facet-smoothness">保邊平塗平滑</label>
-                <output id="val-facet-smoothness" for="facet-smoothness">2 階</output>
-              </div>
-              <input type="range" id="facet-smoothness" min="0" max="5" step="1" value="2">
-            </div>
-
-            <label class="check-item check-full" for="chk-facet-lineless">
-              <input type="checkbox" id="chk-facet-lineless" checked>
-              <span>無框線淨化（自動吸收原圖細黑描邊）</span>
-            </label>
-          </section>
-
-          <section class="panel-block">
-            <h2 class="block-title"><span class="index-tag">03</span> 拓撲多邊形切角與簡化</h2>
-
-            <div class="slider-field">
-              <div class="slider-head">
-                <label for="facet-angularity">幾何切角強度</label>
-                <output id="val-facet-angularity" for="facet-angularity">46%</output>
-              </div>
-              <input type="range" id="facet-angularity" min="0.08" max="1.0" step="0.02" value="0.46">
-            </div>
-
-            <div class="slider-field">
-              <div class="slider-head">
-                <label for="facet-simplify">碎塊合併簡潔度</label>
-                <output id="val-facet-simplify" for="facet-simplify">34%</output>
-              </div>
-              <input type="range" id="facet-simplify" min="0.05" max="1.0" step="0.02" value="0.34">
-            </div>
-
-            <div class="slider-field">
-              <div class="slider-head">
-                <label for="facet-grain">微細紙質紋理</label>
-                <output id="val-facet-grain" for="facet-grain">0%</output>
-              </div>
-              <input type="range" id="facet-grain" min="0" max="0.8" step="0.05" value="0">
-            </div>
-          </section>
-        </div>
-
-        <!-- ==================== 模式二：構成主義先鋒海報 ==================== -->
-        <div id="poster-controls" class="mode-panel is-hidden">
-          <section class="panel-block">
-            <h2 class="block-title"><span class="index-tag">01</span> 風格預設與印刷色票</h2>
-            <div id="preset-grid" class="preset-grid"></div>
-            <div class="sub-label">印刷色票</div>
-            <div id="palette-grid" class="palette-grid"></div>
-          </section>
-
-          <section class="panel-block">
-            <h2 class="block-title"><span class="index-tag">02</span> 顯著性分離與結構張量</h2>
-
-            <div class="field-row">
-              <label for="cutout-mode">主體分離策略</label>
-              <select id="cutout-mode" class="select-input">
-                <option value="auto">自動顯著性去背</option>
-                <option value="full">全圖保留（不去背）</option>
-                <option value="invert">反轉前景與背景</option>
-              </select>
-            </div>
-
-            <div class="slider-field">
-              <div class="slider-head">
-                <label for="saliency-bias">分離門檻微調</label>
-                <output id="val-saliency-bias" for="saliency-bias">0.00</output>
-              </div>
-              <input type="range" id="saliency-bias" min="-0.5" max="0.5" step="0.02" value="0">
-            </div>
-
-            <div class="field-row">
-              <label for="angle-mode">力學軸線模式</label>
-              <select id="angle-mode" class="select-input">
-                <option value="auto">自動（結構張量求解）</option>
-                <option value="manual">手動指定斜角</option>
-              </select>
-            </div>
-
-            <div class="slider-field" id="manual-angle-wrap">
-              <div class="slider-head">
-                <label for="manual-angle">手動構成斜角</label>
-                <output id="val-manual-angle" for="manual-angle">-28°</output>
-              </div>
-              <input type="range" id="manual-angle" min="-55" max="55" step="1" value="-28">
-            </div>
-          </section>
-
-          <section class="panel-block">
-            <h2 class="block-title"><span class="index-tag">03</span> 主體向量網版與錯位套印</h2>
-
-            <div class="field-row">
-              <label for="subject-mode">向量轉譯演算法</label>
-              <select id="subject-mode" class="select-input">
-                <option value="duotone-halftone">旋轉半調網點</option>
-                <option value="diagonal-linecut">定向斜線木刻</option>
-                <option value="poster-blocks">高反差色塊構成</option>
-              </select>
-            </div>
-
-            <div class="slider-field">
-              <div class="slider-head">
-                <label for="halftone-scale">網點／刻線間距</label>
-                <output id="val-halftone-scale" for="halftone-scale">1.00×</output>
-              </div>
-              <input type="range" id="halftone-scale" min="0.6" max="1.8" step="0.05" value="1.0">
-            </div>
-
-            <div class="slider-field">
-              <div class="slider-head">
-                <label for="contrast-boost">海報反差強度</label>
-                <output id="val-contrast-boost" for="contrast-boost">62%</output>
-              </div>
-              <input type="range" id="contrast-boost" min="0.1" max="1.0" step="0.05" value="0.62">
-            </div>
-
-            <div class="slider-field">
-              <div class="slider-head">
-                <label for="red-offset">朱紅輪廓錯位套印</label>
-                <output id="val-red-offset" for="red-offset">50%</output>
-              </div>
-              <input type="range" id="red-offset" min="0" max="1.4" step="0.05" value="0.5">
-            </div>
-          </section>
-
-          <section class="panel-block">
-            <h2 class="block-title"><span class="index-tag">04</span> 幾何構圖與凸版印刷</h2>
-
-            <div class="slider-field">
-              <div class="slider-head">
-                <label for="geometry-density">幾何張力密度</label>
-                <output id="val-geometry-density" for="geometry-density">72%</output>
-              </div>
-              <input type="range" id="geometry-density" min="0.2" max="1.0" step="0.02" value="0.72">
-            </div>
-
-            <div class="slider-field">
-              <div class="slider-head">
-                <label for="paper-grain">仿舊紙張紋理</label>
-                <output id="val-paper-grain" for="paper-grain">45%</output>
-              </div>
-              <input type="range" id="paper-grain" min="0" max="1.0" step="0.05" value="0.45">
-            </div>
-
-            <div class="check-grid">
-              <label class="check-item" for="chk-sunburst">
-                <input type="checkbox" id="chk-sunburst" checked>
-                <span>放射動勢光束</span>
-              </label>
-              <label class="check-item" for="chk-wedge">
-                <input type="checkbox" id="chk-wedge" checked>
-                <span>利西茨基紅楔</span>
-              </label>
-              <label class="check-item" for="chk-hough">
-                <input type="checkbox" id="chk-hough" checked>
-                <span>霍夫結構梁</span>
-              </label>
-              <label class="check-item" for="chk-ribbon">
-                <input type="checkbox" id="chk-ribbon" checked>
-                <span>傾斜標語帶</span>
-              </label>
-            </div>
-
-            <div class="text-grid">
-              <div class="field-row">
-                <label for="input-headline">主標語文字</label>
-                <input type="text" id="input-headline" class="text-input" value="構成宣言" maxlength="24" placeholder="留空則隱藏主標語">
-              </div>
-              <div class="field-row">
-                <label for="input-subline">副標語代號</label>
-                <input type="text" id="input-subline" class="text-input" value="CONSTRUCTIVISM // 1924" maxlength="36" placeholder="例如：VANGUARD // 1924">
-              </div>
-            </div>
-          </section>
-        </div>
-      </div>
-
-      <!-- 底部固定匯出動作區 -->
       <div class="export-dock">
         <div class="export-status" id="export-status" role="status" aria-live="polite">
-          就緒：純數學拓撲色塊與先鋒海報雙引擎待命
+          就緒：純數學雙引擎與 WebGL2 即時加速待命
         </div>
         <div class="export-buttons">
           <button type="button" id="btn-export-png" class="btn-primary">匯出高解析 PNG</button>
@@ -318,6 +77,6 @@
     </aside>
   </main>
 
-  <script type="module" src="./src/ui/app.js?v=4"></script>
+  <script type="module" src="./src/ui/app.js?v=6"></script>
 </body>
 </html>

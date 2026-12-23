@@ -1,480 +1,199 @@
 /**
- * 前景主體構成主義全向量轉譯引擎
- * 實作：
- * 1. Marching Squares 主體向量剪影輪廓抽取 + Douglas-Peucker 多邊形簡化
- * 2. 前景局部自適應對比拉伸 + Unsharp Mask 銳化
- * 3. 三種 100% 純向量半調／版畫渲染（先鋒點陣半調、定向變寬斜線木刻、高反差色塊構成）
- * 4. 梯度追蹤式朱紅／炭黑雙層錯位版畫輪廓線（Misregistration Edge Cuts）
+ * 前景主體構成主義全向量轉譯引擎（共用 dpSimplify 與 O(1) 濾波原語）
  */
 
-import { clamp, separableGaussianBlur } from './cv-math.js';
+import { clamp, separableGaussianBlur, dpSimplify } from './cv-math.js';
 
-/** 雙線性插值取樣 Float32Array */
-function sampleBilinear(field, w, h, x, y) {
-  const fx = clamp(x, 0, w - 1.001);
-  const fy = clamp(y, 0, h - 1.001);
-  const x0 = Math.floor(fx);
-  const y0 = Math.floor(fy);
-  const dx = fx - x0;
-  const dy = fy - y0;
-  const i00 = y0 * w + x0;
-  const i10 = i00 + 1;
-  const i01 = i00 + w;
-  const i11 = i01 + 1;
-  const top = field[i00] * (1 - dx) + field[i10] * dx;
-  const bot = field[i01] * (1 - dx) + field[i11] * dx;
-  return top * (1 - dy) + bot * dy;
+function sampleBilinear(f, w, h, x, y) {
+  const fx = clamp(x, 0, w - 1.001), fy = clamp(y, 0, h - 1.001);
+  const x0 = fx | 0, y0 = fy | 0, dx = fx - x0, dy = fy - y0, i = y0 * w + x0;
+  return (f[i] * (1 - dx) + f[i + 1] * dx) * (1 - dy) + (f[i + w] * (1 - dx) + f[i + w + 1] * dx) * dy;
 }
 
-/** 前景自適應高反差亮度調校（Unsharp Mask + Percentile Stretch + S-Curve） */
-function enhanceSubjectLuma(luma, mask, width, height, contrastBoost) {
-  const n = width * height;
-  const blurred = separableGaussianBlur(luma, width, height, 1.8);
+function enhanceSubjectLuma(luma, mask, w, h, boost) {
+  const n = w * h;
+  const blur = separableGaussianBlur(luma, w, h, 1.8);
   const sharp = new Float32Array(n);
   const samples = [];
-
   for (let i = 0; i < n; i++) {
-    const v = clamp(luma[i] + 0.55 * (luma[i] - blurred[i]), 0, 1);
+    const v = clamp(luma[i] + 0.55 * (luma[i] - blur[i]), 0, 1);
     sharp[i] = v;
     if (mask[i] > 0.35 && (i & 3) === 0) samples.push(v);
   }
-
-  if (samples.length < 16) {
-    for (let i = 0; i < n; i += 8) samples.push(sharp[i]);
-  }
+  if (samples.length < 16) for (let i = 0; i < n; i += 8) samples.push(sharp[i]);
   samples.sort((a, b) => a - b);
-  const lo = samples[Math.floor(samples.length * 0.04)] ?? 0.05;
-  const hi = samples[Math.min(samples.length - 1, Math.floor(samples.length * 0.96))] ?? 0.95;
-  const span = Math.max(0.08, hi - lo);
-
-  // S 型對比曲線強度由 contrastBoost [0, 1] 控制
-  const gain = 2.6 + contrastBoost * 4.8;
-  const sig0 = 1 / (1 + Math.exp(gain * 0.5));
-  const sig1 = 1 / (1 + Math.exp(-gain * 0.5));
-  const sigSpan = sig1 - sig0;
-
+  const lo = samples[(samples.length * 0.04) | 0] ?? 0.05;
+  const span = Math.max(0.08, (samples[(samples.length * 0.96) | 0] ?? 0.95) - lo);
+  const gain = 2.6 + boost * 4.8;
+  const s0 = 1 / (1 + Math.exp(gain * 0.5)), sSpan = 1 / (1 + Math.exp(-gain * 0.5)) - s0;
   const out = new Float32Array(n);
   for (let i = 0; i < n; i++) {
     const t = clamp((sharp[i] - lo) / span, 0, 1);
-    const s = (1 / (1 + Math.exp(-gain * (t - 0.5))) - sig0) / sigSpan;
-    out[i] = clamp(s, 0, 1);
+    out[i] = clamp((1 / (1 + Math.exp(-gain * (t - 0.5))) - s0) / sSpan, 0, 1);
   }
   return out;
 }
 
-/** Douglas-Peucker 閉合折線簡化 */
-function simplifyPolyline(points, epsilon) {
-  if (points.length <= 3) return points;
-  let maxDist = 0;
-  let maxIdx = 0;
-  const [x1, y1] = points[0];
-  const [x2, y2] = points[points.length - 1];
-  const dx = x2 - x1;
-  const dy = y2 - y1;
-  const lenSq = dx * dx + dy * dy;
+const MS_TABLE = [[], [[3, 2]], [[2, 1]], [[3, 1]], [[0, 1]], [[3, 0], [2, 1]], [[0, 2]], [[3, 0]], [[0, 3]], [[0, 2]], [[0, 1], [2, 3]], [[0, 1]], [[1, 3]], [[1, 2]], [[2, 3]], []];
 
-  for (let i = 1; i < points.length - 1; i++) {
-    const [px, py] = points[i];
-    let dist;
-    if (lenSq < 1e-8) {
-      dist = Math.hypot(px - x1, py - y1);
-    } else {
-      const t = clamp(((px - x1) * dx + (py - y1) * dy) / lenSq, 0, 1);
-      dist = Math.hypot(px - (x1 + t * dx), py - (y1 + t * dy));
-    }
-    if (dist > maxDist) {
-      maxDist = dist;
-      maxIdx = i;
-    }
-  }
-
-  if (maxDist > epsilon) {
-    const left = simplifyPolyline(points.slice(0, maxIdx + 1), epsilon);
-    const right = simplifyPolyline(points.slice(maxIdx), epsilon);
-    return left.slice(0, -1).concat(right);
-  }
-  return [points[0], points[points.length - 1]];
-}
-
-/**
- * Marching Squares 邊界等值線追蹤：將前景遮罩轉為純向量剪影多邊形
- * 使前景主體能像真正羅德琴科剪貼海報般，不透明地疊於紅光束之上
- */
-export function extractSilhouettePolygons(mask, width, height, outW, outH, iso = 0.48) {
-  const step = Math.max(2, Math.round(Math.min(width, height) / 110));
-  const gw = Math.floor((width - 1) / step);
-  const gh = Math.floor((height - 1) / step);
-  const segments = [];
-
-  const getVal = (gx, gy) => {
-    if (gx <= 0 || gy <= 0 || gx >= gw || gy >= gh) return 0;
-    return mask[gy * step * width + gx * step];
-  };
-
-  const interp = (v1, v2) => {
-    const d = v2 - v1;
-    return Math.abs(d) < 1e-5 ? 0.5 : clamp((iso - v1) / d, 0, 1);
-  };
-
-  // Marching Squares 16 種拓撲查表（邊索引：0=上, 1=右, 2=下, 3=左）
-  const TABLE = [
-    [],
-    [[3, 2]],
-    [[2, 1]],
-    [[3, 1]],
-    [[0, 1]],
-    [[3, 0], [2, 1]],
-    [[0, 2]],
-    [[3, 0]],
-    [[0, 3]],
-    [[0, 2]],
-    [[0, 1], [2, 3]],
-    [[0, 1]],
-    [[1, 3]],
-    [[1, 2]],
-    [[2, 3]],
-    [],
-  ];
-
-  const sx = outW / (gw * step);
-  const sy = outH / (gh * step);
+export function extractSilhouettePolygons(mask, w, h, outW, outH, iso = 0.45) {
+  const step = Math.max(2, Math.round(Math.min(w, h) / 110));
+  const gw = ((w - 1) / step) | 0, gh = ((h - 1) / step) | 0;
+  const segs = [], sx = outW / (gw * step), sy = outH / (gh * step);
+  const val = (x, y) => (x <= 0 || y <= 0 || x >= gw || y >= gh ? 0 : mask[y * step * w + x * step]);
+  const itp = (a, b) => (Math.abs(b - a) < 1e-5 ? 0.5 : clamp((iso - a) / (b - a), 0, 1));
 
   for (let gy = 0; gy < gh; gy++) {
     for (let gx = 0; gx < gw; gx++) {
-      const tl = getVal(gx, gy);
-      const tr = getVal(gx + 1, gy);
-      const br = getVal(gx + 1, gy + 1);
-      const bl = getVal(gx, gy + 1);
-
-      const code =
-        (tl >= iso ? 8 : 0) |
-        (tr >= iso ? 4 : 0) |
-        (br >= iso ? 2 : 0) |
-        (bl >= iso ? 1 : 0);
-      const edges = TABLE[code];
+      const tl = val(gx, gy), tr = val(gx + 1, gy), br = val(gx + 1, gy + 1), bl = val(gx, gy + 1);
+      const edges = MS_TABLE[(tl >= iso ? 8 : 0) | (tr >= iso ? 4 : 0) | (br >= iso ? 2 : 0) | (bl >= iso ? 1 : 0)];
       if (!edges.length) continue;
-
-      const ptOnEdge = (e) => {
-        if (e === 0) return [(gx + interp(tl, tr)) * step * sx, gy * step * sy];
-        if (e === 1) return [(gx + 1) * step * sx, (gy + interp(tr, br)) * step * sy];
-        if (e === 2) return [(gx + interp(bl, br)) * step * sx, (gy + 1) * step * sy];
-        return [gx * step * sx, (gy + interp(tl, bl)) * step * sy];
-      };
-
-      for (const [e1, e2] of edges) {
-        segments.push([ptOnEdge(e1), ptOnEdge(e2)]);
-      }
+      const pt = (e) =>
+        e === 0 ? [(gx + itp(tl, tr)) * step * sx, gy * step * sy] :
+        e === 1 ? [(gx + 1) * step * sx, (gy + itp(tr, br)) * step * sy] :
+        e === 2 ? [(gx + itp(bl, br)) * step * sx, (gy + 1) * step * sy] :
+        [gx * step * sx, (gy + itp(tl, bl)) * step * sy];
+      for (const [e1, e2] of edges) segs.push([pt(e1), pt(e2)]);
     }
   }
 
-  // 將相鄰端點串接為閉合多邊形
-  const keyOf = (pt) => `${Math.round(pt[0] * 2)},${Math.round(pt[1] * 2)}`;
+  const key = (p) => ((Math.round(p[0] * 2) + 8192) << 15) | (Math.round(p[1] * 2) + 8192);
   const adj = new Map();
-  for (let i = 0; i < segments.length; i++) {
-    const [a, b] = segments[i];
-    const ka = keyOf(a);
-    const kb = keyOf(b);
+  for (let i = 0; i < segs.length; i++) {
+    const ka = key(segs[i][0]), kb = key(segs[i][1]);
     if (!adj.has(ka)) adj.set(ka, []);
     if (!adj.has(kb)) adj.set(kb, []);
-    adj.get(ka).push({ idx: i, to: b, toKey: kb });
-    adj.get(kb).push({ idx: i, to: a, toKey: ka });
+    adj.get(ka).push([i, segs[i][1], kb]);
+    adj.get(kb).push([i, segs[i][0], ka]);
   }
-
-  const used = new Uint8Array(segments.length);
-  const polygons = [];
-
-  for (let i = 0; i < segments.length; i++) {
+  const used = new Uint8Array(segs.length), polys = [], eps = Math.max(1.5, Math.min(outW, outH) * 0.0028);
+  for (let i = 0; i < segs.length; i++) {
     if (used[i]) continue;
     used[i] = 1;
-    const poly = [segments[i][0], segments[i][1]];
-    let curKey = keyOf(segments[i][1]);
-
-    for (let guard = 0; guard < 2000; guard++) {
-      const nextList = adj.get(curKey);
-      if (!nextList) break;
-      let found = null;
-      for (const item of nextList) {
-        if (!used[item.idx]) {
-          used[item.idx] = 1;
-          found = item;
-          break;
-        }
-      }
-      if (!found) break;
-      poly.push(found.to);
-      curKey = found.toKey;
+    const poly = [segs[i][0], segs[i][1]];
+    let cur = key(segs[i][1]);
+    for (let g = 0; g < 2000; g++) {
+      const next = adj.get(cur)?.find((x) => !used[x[0]]);
+      if (!next) break;
+      used[next[0]] = 1;
+      poly.push(next[1]);
+      cur = next[2];
     }
-
     if (poly.length >= 6) {
-      const simplified = simplifyPolyline(poly, Math.max(1.5, Math.min(outW, outH) * 0.0028));
-      if (simplified.length >= 4) polygons.push(simplified);
+      const s = dpSimplify(poly, eps);
+      if (s.length >= 4) polys.push(s);
     }
   }
-
-  return polygons;
+  return polys;
 }
 
-/** 抽取主體強邊緣向量折線（用於構成主義朱紅／炭黑雙層錯位版畫輪廓） */
-function extractEdgePolylines(gx, gy, mag, mask, width, height, outW, outH) {
+function extractEdgePolylines(gx, gy, mag, mask, w, h, outW, outH) {
   let maxM = 0;
-  for (let i = 0; i < mag.length; i++) {
-    if (mask[i] > 0.35 && mag[i] > maxM) maxM = mag[i];
-  }
+  for (let i = 0; i < mag.length; i++) if (mask[i] > 0.35 && mag[i] > maxM) maxM = mag[i];
   if (maxM < 1e-4) return [];
+  const t = maxM * 0.34, vis = new Uint8Array(w * h), sx = outW / w, sy = outH / h, lines = [];
+  const dirs = [[1, 0], [1, 1], [0, 1], [-1, 1], [-1, 0], [-1, -1], [0, -1], [1, -1]];
+  const eps = Math.max(2.0, Math.min(outW, outH) * 0.0036);
 
-  const thresh = maxM * 0.34;
-  const visited = new Uint8Array(width * height);
-  const sx = outW / width;
-  const sy = outH / height;
-  const polylines = [];
-
-  // 8-鄰域偏移
-  const dirs = [
-    [1, 0], [1, 1], [0, 1], [-1, 1],
-    [-1, 0], [-1, -1], [0, -1], [1, -1],
-  ];
-
-  for (let y = 2; y < height - 2; y += 2) {
-    for (let x = 2; x < width - 2; x += 2) {
-      const startIdx = y * width + x;
-      if (visited[startIdx] || mask[startIdx] < 0.35 || mag[startIdx] < thresh) continue;
-
+  for (let y = 2; y < h - 2; y += 2) {
+    for (let x = 2; x < w - 2; x += 2) {
+      const si = y * w + x;
+      if (vis[si] || mask[si] < 0.35 || mag[si] < t) continue;
       const chain = [[x * sx, y * sy]];
-      visited[startIdx] = 1;
-      let cx = x;
-      let cy = y;
-
+      vis[si] = 1;
+      let cx = x, cy = y;
       for (let step = 0; step < 64; step++) {
-        const curIdx = cy * width + cx;
-        // 邊緣切線方向垂直於梯度
-        const tx = -gy[curIdx];
-        const ty = gx[curIdx];
-        const tLen = Math.hypot(tx, ty) || 1;
-        const ux = tx / tLen;
-        const uy = ty / tLen;
-
-        let bestScore = -1;
-        let nxBest = -1;
-        let nyBest = -1;
-
+        const ci = cy * w + cx, tl = Math.hypot(gy[ci], gx[ci]) || 1, ux = -gy[ci] / tl, uy = gx[ci] / tl;
+        let bs = -1, bx = -1, by = -1;
         for (const [dx, dy] of dirs) {
-          const nx = cx + dx;
-          const ny = cy + dy;
-          if (nx < 1 || ny < 1 || nx >= width - 1 || ny >= height - 1) continue;
-          const nIdx = ny * width + nx;
-          if (visited[nIdx] || mask[nIdx] < 0.3 || mag[nIdx] < thresh * 0.72) continue;
-          const align = Math.abs((dx * ux + dy * uy) / Math.hypot(dx, dy));
-          const score = mag[nIdx] * (0.4 + 0.6 * align);
-          if (score > bestScore) {
-            bestScore = score;
-            nxBest = nx;
-            nyBest = ny;
-          }
+          const nx = cx + dx, ny = cy + dy;
+          if (nx < 1 || ny < 1 || nx >= w - 1 || ny >= h - 1) continue;
+          const ni = ny * w + nx;
+          if (vis[ni] || mask[ni] < 0.3 || mag[ni] < t * 0.72) continue;
+          const sc = mag[ni] * (0.4 + 0.6 * Math.abs((dx * ux + dy * uy) / Math.hypot(dx, dy)));
+          if (sc > bs) { bs = sc; bx = nx; by = ny; }
         }
-
-        if (nxBest < 0) break;
-        visited[nyBest * width + nxBest] = 1;
-        cx = nxBest;
-        cy = nyBest;
+        if (bx < 0) break;
+        vis[by * w + bx] = 1; cx = bx; cy = by;
         chain.push([cx * sx, cy * sy]);
       }
-
       if (chain.length >= 10) {
-        const simplified = simplifyPolyline(chain, Math.max(2.0, Math.min(outW, outH) * 0.0036));
-        if (simplified.length >= 3) {
-          polylines.push(simplified);
-          if (polylines.length >= 95) return polylines;
-        }
+        const s = dpSimplify(chain, eps);
+        if (s.length >= 3) { lines.push(s); if (lines.length >= 95) return lines; }
       }
     }
   }
-
-  return polylines;
+  return lines;
 }
 
-/** 主函式：產生全向量化構成主義前景圖元 */
-export function buildVectorSubject({
-  luma,
-  gx,
-  gy,
-  gradMag,
-  mask,
-  width,
-  height,
-  outW,
-  outH,
-  angleDeg,
-  config,
-  palette,
-}) {
-  const enhanced = enhanceSubjectLuma(luma, mask, width, height, config.contrastBoost ?? 0.65);
-  const minOut = Math.min(outW, outH);
-  const scale = clamp(config.halftoneScale ?? 1.0, 0.55, 2.0);
-  const mode = config.subjectMode || 'duotone-halftone';
-
-  // 若非全圖模式，先抽取純向量主體不透明剪影（紙色底）
-  const silhouettes =
-    config.cutoutMode === 'full'
-      ? []
-      : extractSilhouettePolygons(mask, width, height, outW, outH, 0.45);
-
-  const circles = [];
-  const polygons = [];
-  const rects = [];
-
-  const rotRad = (((angleDeg ?? -28) + 15) * Math.PI) / 180;
-  const cos = Math.cos(rotRad);
-  const sin = Math.sin(rotRad);
-  const halfDiag = Math.hypot(outW, outH) * 0.55;
-  const midX = outW * 0.5;
-  const midY = outH * 0.5;
+export function buildVectorSubject({ luma, gx, gy, gradMag, mask, width, height, outW, outH, angleDeg, config, palette }) {
+  const enh = enhanceSubjectLuma(luma, mask, width, height, config.contrastBoost ?? 0.62);
+  const minOut = Math.min(outW, outH), scale = clamp(config.halftoneScale ?? 1, 0.55, 2), mode = config.subjectMode || 'duotone-halftone';
+  const silhouettes = config.cutoutMode === 'full' ? [] : extractSilhouettePolygons(mask, width, height, outW, outH, 0.45);
+  const circles = [], polygons = [], rects = [];
+  const rot = (((angleDeg ?? -28) + 15) * Math.PI) / 180, cos = Math.cos(rot), sin = Math.sin(rot);
+  const halfD = Math.hypot(outW, outH) * 0.55, mx = outW * 0.5, my = outH * 0.5;
 
   if (mode === 'duotone-halftone') {
-    const pitch = Math.max(5.5, minOut * 0.0115 * scale);
-    const maxR = pitch * 0.58;
-
-    for (let v = -halfDiag; v <= halfDiag; v += pitch) {
-      for (let u = -halfDiag; u <= halfDiag; u += pitch) {
-        const px = midX + u * cos - v * sin;
-        const py = midY + u * sin + v * cos;
+    const pitch = Math.max(5.5, minOut * 0.0115 * scale), maxR = pitch * 0.58, hs = pitch * 0.53;
+    for (let v = -halfD; v <= halfD; v += pitch) {
+      for (let u = -halfD; u <= halfD; u += pitch) {
+        const px = mx + u * cos - v * sin, py = my + u * sin + v * cos;
         if (px < -pitch || py < -pitch || px > outW + pitch || py > outH + pitch) continue;
-
-        const sx = (px / outW) * (width - 1);
-        const sy = (py / outH) * (height - 1);
-        const m = sampleBilinear(mask, width, height, sx, sy);
+        const sx = (px / outW) * (width - 1), sy = (py / outH) * (height - 1), m = sampleBilinear(mask, width, height, sx, sy);
         if (m < 0.35) continue;
-
-        const darkness = (1 - sampleBilinear(enhanced, width, height, sx, sy)) * m;
-        if (darkness < 0.13) continue;
-
-        if (darkness > 0.76) {
-          // 極暗部採旋轉實心方塊互相銜接形成濃厚炭黑陰影塊
-          const side = pitch * 1.06;
-          const hs = side * 0.5;
-          polygons.push({
-            points: [
-              [px + (-hs * cos - -hs * sin), py + (-hs * sin + -hs * cos)],
-              [px + (hs * cos - -hs * sin), py + (hs * sin + -hs * cos)],
-              [px + (hs * cos - hs * sin), py + (hs * sin + hs * cos)],
-              [px + (-hs * cos - hs * sin), py + (-hs * sin + hs * cos)],
-            ],
-            fill: palette.ink,
-          });
+        const d = (1 - sampleBilinear(enh, width, height, sx, sy)) * m;
+        if (d < 0.13) continue;
+        if (d > 0.76) {
+          polygons.push({ fill: palette.ink, points: [[-hs, -hs], [hs, -hs], [hs, hs], [-hs, hs]].map(([x, y]) => [px + x * cos - y * sin, py + x * sin + y * cos]) });
         } else {
-          const r = maxR * Math.sqrt(clamp((darkness - 0.1) / 0.72, 0.04, 1));
-          if (r >= 0.75) {
-            circles.push({ cx: px, cy: py, r, fill: palette.ink });
-          }
+          const r = maxR * Math.sqrt(clamp((d - 0.1) / 0.72, 0.04, 1));
+          if (r >= 0.75) circles.push({ cx: px, cy: py, r, fill: palette.ink });
         }
       }
     }
   } else if (mode === 'diagonal-linecut') {
-    // 定向動態變寬斜線木刻版畫（保留中階纖細刻線，強化雕塑立體過渡）
-    const linePitch = Math.max(5.2, minOut * 0.0112 * scale);
-    const stepU = Math.max(4.5, minOut * 0.0095);
-    const maxHalfW = linePitch * 0.48;
-
-    for (let v = -halfDiag; v <= halfDiag; v += linePitch) {
-      let topPts = [];
-      let botPts = [];
-
-      const flushRibbon = () => {
-        if (topPts.length >= 2) {
-          polygons.push({
-            points: topPts.concat(botPts.reverse()),
-            fill: palette.ink,
-          });
-        }
-        topPts = [];
-        botPts = [];
-      };
-
-      for (let u = -halfDiag; u <= halfDiag; u += stepU) {
-        const px = midX + u * cos - v * sin;
-        const py = midY + u * sin + v * cos;
-        if (px < 0 || py < 0 || px > outW || py > outH) {
-          flushRibbon();
-          continue;
-        }
-        const sx = (px / outW) * (width - 1);
-        const sy = (py / outH) * (height - 1);
-        const m = sampleBilinear(mask, width, height, sx, sy);
-        if (m < 0.35) {
-          flushRibbon();
-          continue;
-        }
-        const darkness = (1 - sampleBilinear(enhanced, width, height, sx, sy)) * m;
-        if (darkness < 0.08) {
-          flushRibbon();
-          continue;
-        }
-        const hw = maxHalfW * Math.pow(clamp((darkness - 0.05) / 0.95, 0.06, 1), 0.85);
-        topPts.push([px - sin * hw, py + cos * hw]);
-        botPts.push([px + sin * hw, py - cos * hw]);
+    const pitch = Math.max(5.2, minOut * 0.0112 * scale), stepU = Math.max(4.5, minOut * 0.0095), maxHW = pitch * 0.48;
+    for (let v = -halfD; v <= halfD; v += pitch) {
+      let top = [], bot = [];
+      const flush = () => { if (top.length >= 2) polygons.push({ points: top.concat(bot.reverse()), fill: palette.ink }); top = []; bot = []; };
+      for (let u = -halfD; u <= halfD; u += stepU) {
+        const px = mx + u * cos - v * sin, py = my + u * sin + v * cos;
+        if (px < 0 || py < 0 || px > outW || py > outH) { flush(); continue; }
+        const sx = (px / outW) * (width - 1), sy = (py / outH) * (height - 1), m = sampleBilinear(mask, width, height, sx, sy);
+        if (m < 0.35) { flush(); continue; }
+        const d = (1 - sampleBilinear(enh, width, height, sx, sy)) * m;
+        if (d < 0.08) { flush(); continue; }
+        const hw = maxHW * Math.pow(clamp((d - 0.05) / 0.95, 0.06, 1), 0.85);
+        top.push([px - sin * hw, py + cos * hw]);
+        bot.push([px + sin * hw, py - cos * hw]);
       }
-      flushRibbon();
+      flush();
     }
   } else {
-    // poster-blocks：三階構成高反差平塗色塊（行程合併壓縮向量數）
-    const cell = Math.max(4.5, minOut * 0.0085 * scale);
-    const cols = Math.ceil(outW / cell);
-    const rows = Math.ceil(outH / cell);
-
+    const cell = Math.max(4.5, minOut * 0.0085 * scale), cols = Math.ceil(outW / cell), rows = Math.ceil(outH / cell);
     for (let ry = 0; ry < rows; ry++) {
-      let runTone = 0;
-      let runStart = 0;
-
-      const commitRun = (endCol) => {
-        if (runTone === 0 || endCol <= runStart) return;
-        const fill =
-          runTone === 3 ? palette.ink : runTone === 2 ? palette.midtone : palette.accent;
-        rects.push({
-          x: runStart * cell,
-          y: ry * cell,
-          w: (endCol - runStart) * cell + 0.5,
-          h: cell + 0.5,
-          fill,
-        });
-      };
-
+      let runT = 0, runS = 0;
+      const commit = (ec) => { if (runT && ec > runS) rects.push({ x: runS * cell, y: ry * cell, w: (ec - runS) * cell + 0.5, h: cell + 0.5, fill: runT === 3 ? palette.ink : runT === 2 ? palette.midtone : palette.accent }); };
       for (let cx = 0; cx <= cols; cx++) {
         let tone = 0;
         if (cx < cols) {
-          const px = (cx + 0.5) * cell;
-          const py = (ry + 0.5) * cell;
-          const sx = (px / outW) * (width - 1);
-          const sy = (py / outH) * (height - 1);
-          const m = sampleBilinear(mask, width, height, sx, sy);
-          if (m >= 0.4) {
-            const d = 1 - sampleBilinear(enhanced, width, height, sx, sy);
-            if (d > 0.68) tone = 3;
-            else if (d > 0.44) tone = 2;
-            else if (d > 0.3 && (cx + ry) % 2 === 0) tone = 1;
+          const sx = ((cx + 0.5) * cell / outW) * (width - 1), sy = ((ry + 0.5) * cell / outH) * (height - 1);
+          if (sampleBilinear(mask, width, height, sx, sy) >= 0.4) {
+            const d = 1 - sampleBilinear(enh, width, height, sx, sy);
+            tone = d > 0.68 ? 3 : d > 0.44 ? 2 : d > 0.3 && (cx + ry) % 2 === 0 ? 1 : 0;
           }
         }
-        if (tone !== runTone) {
-          commitRun(cx);
-          runTone = tone;
-          runStart = cx;
-        }
+        if (tone !== runT) { commit(cx); runT = tone; runS = cx; }
       }
     }
   }
 
-  // 梯度追蹤雙層錯位版畫輪廓線
-  const edgePolylines = extractEdgePolylines(gx, gy, gradMag, mask, width, height, outW, outH);
-  const redOffsetPx = minOut * 0.0085 * clamp(config.redOffset ?? 0.55, 0, 1.5);
-
+  const redPx = minOut * 0.0085 * clamp(config.redOffset ?? 0.5, 0, 1.5);
   return {
-    silhouettes,
-    circles,
-    polygons,
-    rects,
-    edgePolylines,
-    redOffset: {
-      dx: Math.cos(rotRad) * redOffsetPx,
-      dy: Math.sin(rotRad) * redOffsetPx,
-    },
+    silhouettes, circles, polygons, rects,
+    edgePolylines: extractEdgePolylines(gx, gy, gradMag, mask, width, height, outW, outH),
+    redOffset: { dx: cos * redPx, dy: sin * redPx },
     edgeStrokeWidth: Math.max(1.2, minOut * 0.0026),
   };
 }

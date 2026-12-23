@@ -1,241 +1,98 @@
 /**
- * 純向量 SVG 1.1 匯出器（零點陣圖嵌入）
- * 嚴格依據 ConstructivistScene IR 生成可無限縮放、可印刷編輯之標準向量檔案
+ * 雙模式純向量 SVG 1.1 匯出器（零點陣嵌入、XML 安全跳脫、高精度座標壓縮）
  */
 
-function fmt(n) {
-  return Number(n).toFixed(1).replace(/\.0$/, '');
-}
+const fmt = (n) => Number(n).toFixed(1).replace(/\.0$/, '');
+const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+const pts = (arr) => arr.map(([x, y]) => `${fmt(x)},${fmt(y)}`).join(' ');
 
-function escapeXml(str) {
-  return String(str)
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;');
-}
+const grainFilter = (g) =>
+  g > 0.05
+    ? `<filter id="grain" x="0" y="0" width="100%" height="100%"><feTurbulence type="fractalNoise" baseFrequency="0.72" numOctaves="3" seed="1924" result="n"/><feColorMatrix type="saturate" values="0" in="n" result="m"/><feComponentTransfer in="m"><feFuncA type="linear" slope="${fmt(g * 0.15)}"/></feComponentTransfer></filter>`
+    : '';
 
-function pointsToAttr(points) {
-  return points.map(([x, y]) => `${fmt(x)},${fmt(y)}`).join(' ');
-}
-
-function arcToPath(cx, cy, r, startAngle, endAngle) {
-  const x1 = cx + Math.cos(startAngle) * r;
-  const y1 = cy + Math.sin(startAngle) * r;
-  const x2 = cx + Math.cos(endAngle) * r;
-  const y2 = cy + Math.sin(endAngle) * r;
-  let delta = endAngle - startAngle;
-  while (delta < 0) delta += Math.PI * 2;
-  const largeArc = delta > Math.PI ? 1 : 0;
-  return `M ${fmt(x1)} ${fmt(y1)} A ${fmt(r)} ${fmt(r)} 0 ${largeArc} 1 ${fmt(x2)} ${fmt(y2)}`;
-}
-
-function serializeShape(shape) {
-  const op = shape.opacity !== undefined && shape.opacity < 0.99 ? ` opacity="${fmt(shape.opacity)}"` : '';
-  if (shape.type === 'polygon') {
-    return `<polygon points="${pointsToAttr(shape.points)}" fill="${shape.fill}"${op}/>`;
-  }
-  if (shape.type === 'circle') {
-    return `<circle cx="${fmt(shape.cx)}" cy="${fmt(shape.cy)}" r="${fmt(shape.r)}" fill="${shape.fill}"${op}/>`;
-  }
-  if (shape.type === 'arc') {
-    return `<path d="${arcToPath(shape.cx, shape.cy, shape.r, shape.startAngle, shape.endAngle)}" fill="none" stroke="${shape.stroke}" stroke-width="${fmt(shape.strokeWidth)}" stroke-linecap="butt"${op}/>`;
-  }
-  if (shape.type === 'line') {
-    return `<line x1="${fmt(shape.x1)}" y1="${fmt(shape.y1)}" x2="${fmt(shape.x2)}" y2="${fmt(shape.y2)}" stroke="${shape.stroke}" stroke-width="${fmt(shape.strokeWidth)}" stroke-linecap="butt"${op}/>`;
-  }
-  if (shape.type === 'rectStroke') {
-    return `<rect x="${fmt(shape.x)}" y="${fmt(shape.y)}" width="${fmt(shape.w)}" height="${fmt(shape.h)}" fill="none" stroke="${shape.stroke}" stroke-width="${fmt(shape.strokeWidth)}"${op}/>`;
+function serShape(s) {
+  const op = s.opacity !== undefined && s.opacity < 0.99 ? ` opacity="${fmt(s.opacity)}"` : '';
+  if (s.type === 'polygon') return `<polygon points="${pts(s.points)}" fill="${s.fill}"${op}/>`;
+  if (s.type === 'circle') return `<circle cx="${fmt(s.cx)}" cy="${fmt(s.cy)}" r="${fmt(s.r)}" fill="${s.fill}"${op}/>`;
+  if (s.type === 'line') return `<line x1="${fmt(s.x1)}" y1="${fmt(s.y1)}" x2="${fmt(s.x2)}" y2="${fmt(s.y2)}" stroke="${s.stroke}" stroke-width="${fmt(s.strokeWidth)}"${op}/>`;
+  if (s.type === 'rectStroke') return `<rect x="${fmt(s.x)}" y="${fmt(s.y)}" width="${fmt(s.w)}" height="${fmt(s.h)}" fill="none" stroke="${s.stroke}" stroke-width="${fmt(s.strokeWidth)}"${op}/>`;
+  if (s.type === 'arc') {
+    const x1 = s.cx + Math.cos(s.startAngle) * s.r, y1 = s.cy + Math.sin(s.startAngle) * s.r;
+    const x2 = s.cx + Math.cos(s.endAngle) * s.r, y2 = s.cy + Math.sin(s.endAngle) * s.r;
+    const la = ((s.endAngle - s.startAngle + Math.PI * 4) % (Math.PI * 2)) > Math.PI ? 1 : 0;
+    return `<path d="M ${fmt(x1)} ${fmt(y1)} A ${fmt(s.r)} ${fmt(s.r)} 0 ${la} 1 ${fmt(x2)} ${fmt(y2)}" fill="none" stroke="${s.stroke}" stroke-width="${fmt(s.strokeWidth)}"${op}/>`;
   }
   return '';
 }
 
-function serializeRibbon(ribbon, width, height) {
-  if (!ribbon) return '';
-  const minDim = Math.min(width, height);
-  const parts = [];
-  parts.push(`<g transform="translate(${fmt(ribbon.cx)} ${fmt(ribbon.cy)}) rotate(${fmt(ribbon.angleDeg)})">`);
-
-  if (ribbon.headline) {
-    const fontSize = Math.round(ribbon.bandH * 0.58);
-    const yPos = ribbon.subline ? -ribbon.bandH * 0.1 : 0;
-    parts.push(
-      `<text x="0" y="${fmt(yPos)}" fill="${ribbon.textColor}" font-family="'Noto Sans TC','Microsoft JhengHei','Arial Black',sans-serif" font-weight="900" font-size="${fontSize}" text-anchor="middle" dominant-baseline="central">${escapeXml(ribbon.headline)}</text>`
-    );
-  }
-
-  if (ribbon.subline) {
-    const subSize = Math.max(10, Math.round(ribbon.bandH * 0.21));
-    const estW = Math.min(width * 0.72, ribbon.subline.length * subSize * 0.68 + minDim * 0.04);
-    const tagH = subSize * 1.5;
-    const tagY = ribbon.headline ? ribbon.bandH * 0.58 : 0;
-    const tagX = width * 0.12;
-    const sw = Math.max(1.8, minDim * 0.003);
-    parts.push(
-      `<rect x="${fmt(tagX - estW * 0.5)}" y="${fmt(tagY - tagH * 0.5)}" width="${fmt(estW)}" height="${fmt(tagH)}" fill="${ribbon.subBgColor}" stroke="${ribbon.subStrokeColor}" stroke-width="${fmt(sw)}"/>`
-    );
-    parts.push(
-      `<text x="${fmt(tagX)}" y="${fmt(tagY)}" fill="${ribbon.subTextColor}" font-family="'JetBrains Mono','Consolas',monospace" font-weight="700" font-size="${subSize}" text-anchor="middle" dominant-baseline="central">${escapeXml(ribbon.subline)}</text>`
-    );
-  }
-
-  parts.push('</g>');
-  return parts.join('\n    ');
-}
-
-function subpathsToD(subpaths) {
-  return subpaths
-    .filter((ring) => ring.length >= 3)
-    .map((ring) => `M ${fmt(ring[0][0])} ${fmt(ring[0][1])} ` + ring.slice(1).map(([x, y]) => `L ${fmt(x)} ${fmt(y)}`).join(' ') + ' Z')
-    .join(' ');
-}
-
-/** 匯出純向量幾何色塊 SVG（零點陣、無縫密合多邊形） */
-function exportFacetSceneToSvg(scene) {
-  const { width, height, bgColor, shapes, paperGrain } = scene;
-  const out = [];
-  out.push(`<?xml version="1.0" encoding="UTF-8"?>`);
-  out.push(
-    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${width} ${height}" width="${width}" height="${height}" shape-rendering="geometricPrecision">`
-  );
-  if (paperGrain > 0.05) {
-    out.push(`  <defs>`);
-    out.push(`    <filter id="letterpress-grain" x="0" y="0" width="100%" height="100%">`);
-    out.push(`      <feTurbulence type="fractalNoise" baseFrequency="0.72" numOctaves="3" seed="1924" result="noise"/>`);
-    out.push(`      <feColorMatrix type="saturate" values="0" in="noise" result="mono"/>`);
-    out.push(`      <feComponentTransfer in="mono"><feFuncA type="linear" slope="${fmt(paperGrain * 0.14)}"/></feComponentTransfer>`);
-    out.push(`    </filter>`);
-    out.push(`  </defs>`);
-  }
-  out.push(`  <rect x="0" y="0" width="${width}" height="${height}" fill="${bgColor}"/>`);
-  out.push(`  <g id="layer-color-facets" stroke-linejoin="miter">`);
-  for (const shape of shapes) {
-    const d = subpathsToD(shape.subpaths);
-    if (!d) continue;
-    out.push(
-      `    <path d="${d}" fill="${shape.fill}" stroke="${shape.fill}" stroke-width="0.45" fill-rule="evenodd"/>`
-    );
-  }
-  out.push(`  </g>`);
-  if (paperGrain > 0.05) {
-    out.push(`  <rect x="0" y="0" width="${width}" height="${height}" fill="#1E1812" filter="url(#letterpress-grain)" style="mix-blend-mode:multiply"/>`);
-  }
-  out.push(`</svg>`);
-  return out.join('\n');
-}
-
-/** 將 ConstructivistScene 或 FacetScene 轉換為完整純向量 SVG 字串 */
 export function exportSceneToSvg(scene) {
+  const { width: w, height: h, paperGrain } = scene;
+  const gDef = grainFilter(paperGrain);
+  const gRect = gDef ? `<rect width="${w}" height="${h}" fill="#1E1812" filter="url(#grain)" style="mix-blend-mode:multiply"/>` : '';
+
   if (scene.kind === 'facet') {
-    return exportFacetSceneToSvg(scene);
+    const paths = scene.shapes
+      .map((s) => {
+        const d = s.subpaths.filter((r) => r.length >= 3).map((r) => `M ${fmt(r[0][0])} ${fmt(r[0][1])} ${r.slice(1).map(([x, y]) => `L ${fmt(x)} ${fmt(y)}`).join(' ')} Z`).join(' ');
+        return d ? `<path d="${d}" fill="${s.fill}" stroke="${s.fill}" stroke-width="0.45" fill-rule="evenodd"/>` : '';
+      })
+      .filter(Boolean)
+      .join('\n    ');
+    return `<?xml version="1.0" encoding="UTF-8"?>\n<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${w} ${h}" width="${w}" height="${h}" shape-rendering="geometricPrecision">\n  ${gDef ? `<defs>${gDef}</defs>` : ''}\n  <rect width="${w}" height="${h}" fill="${scene.bgColor}"/>\n  <g id="layer-color-facets" stroke-linejoin="miter">\n    ${paths}\n  </g>\n  ${gRect}\n</svg>`;
   }
-  const { width, height, palette, layout, subject, paperGrain } = scene;
-  const out = [];
 
-  out.push(`<?xml version="1.0" encoding="UTF-8"?>`);
-  out.push(
-    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${width} ${height}" width="${width}" height="${height}" shape-rendering="geometricPrecision">`
-  );
-  const f = layout.innerFrame || { x: 0, y: 0, w: width, h: height };
-  out.push(`  <defs>`);
-  out.push(`    <clipPath id="poster-clip"><rect x="0" y="0" width="${width}" height="${height}"/></clipPath>`);
-  out.push(`    <clipPath id="inner-frame-clip"><rect x="${fmt(f.x)}" y="${fmt(f.y)}" width="${fmt(f.w)}" height="${fmt(f.h)}"/></clipPath>`);
-  if (paperGrain > 0.05) {
-    out.push(`    <filter id="letterpress-grain" x="0" y="0" width="100%" height="100%">`);
-    out.push(`      <feTurbulence type="fractalNoise" baseFrequency="0.72" numOctaves="3" seed="1924" result="noise"/>`);
-    out.push(`      <feColorMatrix type="saturate" values="0" in="noise" result="mono"/>`);
-    out.push(`      <feComponentTransfer in="mono" result="softNoise">`);
-    out.push(`        <feFuncA type="linear" slope="${fmt(paperGrain * 0.16)}"/>`);
-    out.push(`      </feComponentTransfer>`);
-    out.push(`    </filter>`);
-  }
-  out.push(`  </defs>`);
-
-  out.push(`  <g clip-path="url(#poster-clip)">`);
-  out.push(`    <rect x="0" y="0" width="${width}" height="${height}" fill="${palette.paper}"/>`);
-  out.push(`    <g clip-path="url(#inner-frame-clip)">`);
-
-  // 背景構成幾何
-  out.push(`    <g id="layer-background">`);
-  for (const s of layout.backShapes) {
-    const line = serializeShape(s);
-    if (line) out.push(`      ${line}`);
-  }
-  out.push(`    </g>`);
-
-  // 主體不透明剪影底
-  if (subject.silhouettes.length > 0) {
-    out.push(`    <g id="layer-silhouette" fill="${palette.paper}">`);
-    for (const poly of subject.silhouettes) {
-      out.push(`      <polygon points="${pointsToAttr(poly)}"/>`);
+  const { palette, layout, subject } = scene;
+  const f = layout.innerFrame || { x: 0, y: 0, w, h };
+  const minD = Math.min(w, h);
+  const r = layout.ribbon;
+  let ribSvg = '';
+  if (r) {
+    const parts = [];
+    if (r.headline) parts.push(`<text x="0" y="${fmt(r.subline ? -r.bandH * 0.1 : 0)}" fill="${r.textColor}" font-family="'Noto Sans TC','Microsoft JhengHei',sans-serif" font-weight="900" font-size="${Math.round(r.bandH * 0.58)}" text-anchor="middle" dominant-baseline="central">${esc(r.headline)}</text>`);
+    if (r.subline) {
+      const sz = Math.max(10, Math.round(r.bandH * 0.21)), tw = Math.min(w * 0.72, r.subline.length * sz * 0.68 + minD * 0.04);
+      const th = sz * 1.5, ty = r.headline ? r.bandH * 0.58 : 0, tx = w * 0.12;
+      parts.push(`<rect x="${fmt(tx - tw * 0.5)}" y="${fmt(ty - th * 0.5)}" width="${fmt(tw)}" height="${fmt(th)}" fill="${r.subBgColor}" stroke="${r.subStrokeColor}" stroke-width="${fmt(Math.max(1.8, minD * 0.003))}"/>`);
+      parts.push(`<text x="${fmt(tx)}" y="${fmt(ty)}" fill="${r.subTextColor}" font-family="'JetBrains Mono','Consolas',monospace" font-weight="700" font-size="${sz}" text-anchor="middle" dominant-baseline="central">${esc(r.subline)}</text>`);
     }
-    out.push(`    </g>`);
+    ribSvg = `<g id="layer-typography" transform="translate(${fmt(r.cx)} ${fmt(r.cy)}) rotate(${fmt(r.angleDeg)})">${parts.join('')}</g>`;
   }
 
-  // 主體純向量色塊／變寬斜線／旋轉半調圓點
-  out.push(`    <g id="layer-subject-halftone">`);
-  for (const r of subject.rects) {
-    out.push(
-      `      <rect x="${fmt(r.x)}" y="${fmt(r.y)}" width="${fmt(r.w)}" height="${fmt(r.h)}" fill="${r.fill}"/>`
-    );
-  }
-  for (const poly of subject.polygons) {
-    out.push(`      <polygon points="${pointsToAttr(poly.points)}" fill="${poly.fill}"/>`);
-  }
-  for (const c of subject.circles) {
-    out.push(`      <circle cx="${fmt(c.cx)}" cy="${fmt(c.cy)}" r="${fmt(c.r)}" fill="${c.fill}"/>`);
-  }
-  out.push(`    </g>`);
+  const edgeD = subject.edgePolylines.map((pl) => `M ${pl.map(([x, y]) => `${fmt(x)} ${fmt(y)}`).join(' L ')}`).join(' ');
+  const edgeSvg = edgeD
+    ? `<g id="layer-edges" fill="none" stroke-linecap="square" stroke-linejoin="miter" stroke-width="${fmt(subject.edgeStrokeWidth)}">${
+        Math.hypot(subject.redOffset.dx, subject.redOffset.dy) > 0.3
+          ? `<path d="${edgeD}" stroke="${palette.accent}" opacity="0.85" transform="translate(${fmt(subject.redOffset.dx)} ${fmt(subject.redOffset.dy)})"/>`
+          : ''
+      }<path d="${edgeD}" stroke="${palette.ink}" opacity="0.92"/></g>`
+    : '';
 
-  // 雙層朱紅與炭黑錯位版畫輪廓線
-  if (subject.edgePolylines.length > 0) {
-    const dStr = subject.edgePolylines
-      .map((pl) => `M ${pl.map(([x, y]) => `${fmt(x)} ${fmt(y)}`).join(' L ')}`)
-      .join(' ');
-    const sw = fmt(subject.edgeStrokeWidth);
-    out.push(`    <g id="layer-edge-cuts" fill="none" stroke-linecap="square" stroke-linejoin="miter" stroke-width="${sw}">`);
-    if (Math.hypot(subject.redOffset.dx, subject.redOffset.dy) > 0.3) {
-      out.push(
-        `      <path d="${dStr}" stroke="${palette.accent}" opacity="0.85" transform="translate(${fmt(subject.redOffset.dx)} ${fmt(subject.redOffset.dy)})"/>`
-      );
-    }
-    out.push(`      <path d="${dStr}" stroke="${palette.ink}" opacity="0.92"/>`);
-    out.push(`    </g>`);
-  }
+  const subjParts = [
+    ...subject.rects.map((x) => `<rect x="${fmt(x.x)}" y="${fmt(x.y)}" width="${fmt(x.w)}" height="${fmt(x.h)}" fill="${x.fill}"/>`),
+    ...subject.polygons.map((p) => `<polygon points="${pts(p.points)}" fill="${p.fill}"/>`),
+    ...subject.circles.map((c) => `<circle cx="${fmt(c.cx)}" cy="${fmt(c.cy)}" r="${fmt(c.r)}" fill="${c.fill}"/>`),
+  ].join('\n      ');
 
-  // 前景紅楔、配重幾何與邊框
-  out.push(`    <g id="layer-foreground">`);
-  for (const s of layout.frontShapes) {
-    const line = serializeShape(s);
-    if (line) out.push(`      ${line}`);
-  }
-  out.push(`    </g>`);
-
-  // 標語文字帶
-  if (layout.ribbon) {
-    out.push(`      <g id="layer-typography">`);
-    out.push(`        ${serializeRibbon(layout.ribbon, width, height)}`);
-    out.push(`      </g>`);
-  }
-  out.push(`    </g>`);
-
-  // 最外層雙層海報裁切框與四角印刷套準標記
-  if (layout.frameShapes?.length) {
-    out.push(`    <g id="layer-frame">`);
-    for (const s of layout.frameShapes) {
-      const line = serializeShape(s);
-      if (line) out.push(`      ${line}`);
-    }
-    out.push(`    </g>`);
-  }
-
-  // 向量噪點紋理覆蓋層
-  if (paperGrain > 0.05) {
-    out.push(`    <rect x="0" y="0" width="${width}" height="${height}" fill="#1E1812" filter="url(#letterpress-grain)" style="mix-blend-mode:multiply"/>`);
-  }
-
-  out.push(`  </g>`);
-  out.push(`</svg>`);
-  return out.join('\n');
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${w} ${h}" width="${w}" height="${h}" shape-rendering="geometricPrecision">
+  <defs>
+    <clipPath id="pc"><rect width="${w}" height="${h}"/></clipPath>
+    <clipPath id="fc"><rect x="${fmt(f.x)}" y="${fmt(f.y)}" width="${fmt(f.w)}" height="${fmt(f.h)}"/></clipPath>
+    ${gDef}
+  </defs>
+  <g clip-path="url(#pc)">
+    <rect width="${w}" height="${h}" fill="${palette.paper}"/>
+    <g clip-path="url(#fc)">
+      <g id="layer-back">${layout.backShapes.map(serShape).join('')}</g>
+      ${subject.silhouettes.length ? `<g id="layer-sil" fill="${palette.paper}">${subject.silhouettes.map((p) => `<polygon points="${pts(p)}"/>`).join('')}</g>` : ''}
+      <g id="layer-subject">${subjParts}</g>
+      ${edgeSvg}
+      <g id="layer-front">${layout.frontShapes.map(serShape).join('')}</g>
+      ${ribSvg}
+    </g>
+    <g id="layer-frame">${(layout.frameShapes || []).map(serShape).join('')}</g>
+    ${gRect}
+  </g>
+</svg>`;
 }
