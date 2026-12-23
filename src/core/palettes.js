@@ -181,7 +181,7 @@ export const FACET_PRESETS = {
   },
   paletteBlock: {
     id: 'paletteBlock',
-    name: '構成色票純轉譯',
+    name: '經典構成色票',
     facetColorMode: 'palette',
     facetColors: 10,
     facetAngularity: 0.56,
