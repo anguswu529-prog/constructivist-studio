@@ -3,19 +3,19 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>金繕水彩 | 流場水彩 × 24K 描金</title>
+  <title>流場水彩 | 純演算法透明水彩</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;700&family=Noto+Sans+TC:wght@400;500;700;900&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="./styles/main.css?v=30">
+  <link rel="stylesheet" href="./styles/main.css?v=31">
 </head>
 <body>
   <header class="masthead">
     <div class="masthead-brand">
       <span class="brand-wedge" aria-hidden="true"></span>
       <div class="brand-titles">
-        <h1>金繕水彩</h1>
-        <p class="brand-meta">流場水彩暈染 × 24K 物理描金・免調參數丟圖即出</p>
+        <h1>流場水彩</h1>
+        <p class="brand-meta">純數學流場暈染 × 300gsm 冷壓棉紙・免調參數丟圖即出</p>
       </div>
     </div>
     <div class="masthead-actions">
@@ -32,7 +32,7 @@
   <main id="drop-zone" class="stage" tabindex="0" aria-label="拖放圖片或貼上圖片即可自動轉換">
     <section id="empty-state" class="empty-card">
       <div class="empty-mark" aria-hidden="true"></div>
-      <h2>把圖片丟進來，流場水彩與金箔自動成形</h2>
+      <h2>把圖片丟進來，自動繪製透明水彩畫</h2>
       <p class="empty-desc">支援直接拖放圖片到此處、點擊下方按鈕，或按 <kbd>Ctrl</kbd>+<kbd>V</kbd> 貼上圖片</p>
       <div class="empty-actions">
         <label class="btn-primary btn-hero" for="file-input">選擇圖片開始轉換</label>
@@ -51,7 +51,7 @@
     <div id="busy-overlay" class="busy-overlay is-hidden" role="status" aria-live="assertive">
       <div class="busy-box">
         <div class="busy-bar" aria-hidden="true"></div>
-        <strong>正在繪製流場水彩與 24K 金繕…</strong>
+        <strong>正在繪製流場透明水彩…</strong>
       </div>
     </div>
     <div class="drop-overlay" aria-hidden="true"><div class="drop-overlay-box">放開滑鼠，立即自動繪製</div></div>
@@ -59,13 +59,13 @@
 
   <footer class="dock">
     <div id="status-text" class="status-text" role="status" aria-live="polite">
-      等待圖片：拖放、選擇檔案或按 Ctrl+V 貼上（成圖後移動滑鼠可即時掃過金箔反光）
+      等待圖片：拖放、選擇檔案或按 Ctrl+V 貼上即可自動繪製透明水彩
     </div>
     <div id="export-actions" class="dock-actions is-hidden">
       <button type="button" id="btn-export-png" class="btn-primary">下載 PNG</button>
       <button type="button" id="btn-copy-img" class="btn-secondary">複製圖片</button>
     </div>
   </footer>
-  <script type="module" src="./src/ui/app.js?v=30"></script>
+  <script type="module" src="./src/ui/app.js?v=31"></script>
 </body>
 </html>

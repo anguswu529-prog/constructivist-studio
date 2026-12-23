@@ -1,7 +1,7 @@
 /**
- * 金繕水彩極簡控制器（零拷貝 <img> 原圖對照、JPG 0ms 透明短路、60 FPS 即時金箔反光）
+ * 流場透明水彩極簡控制器（零參數丟圖即出、零拷貝 <img> 原圖對照、JPG 0ms 透明短路）
  */
-import { WatercolorKintsugiGPU } from '../render/watercolor-kintsugi-gpu.js';
+import { WatercolorGPU } from '../render/watercolor-kintsugi-gpu.js';
 
 const $ = (id) => document.getElementById(id);
 const dom = {
@@ -10,16 +10,15 @@ const dom = {
   canvas: $('preview-canvas'), compareImg: $('compare-img'), compareBadge: $('compare-badge'),
   btnCompare: $('btn-compare'), busy: $('busy-overlay'), status: $('status-text'), actions: $('export-actions'),
 };
-const state = { img: null, name: 'kintsugi', url: '', w: 0, h: 0, compare: false, busy: false, gpu: null, lx: 0.32, ly: 0.72, raf: 0 };
+const state = { img: null, name: 'watercolor', url: '', w: 0, h: 0, compare: false, busy: false, gpu: null };
 
-try { state.gpu = new WatercolorKintsugiGPU(dom.canvas); } catch { state.gpu = null; }
+try { state.gpu = new WatercolorGPU(dom.canvas); } catch { state.gpu = null; }
 
 const fit = (img, max) => {
   const r = Math.min(1, max / Math.max(img.width, img.height));
   return { w: Math.max(64, Math.round(img.width * r)), h: Math.max(64, Math.round(img.height * r)) };
 };
 
-// JPG 永遠不透明直接 0ms 短路；PNG 僅探測 64x64（比原 256x256 快 16 倍）
 function hasAlpha(img, mime) {
   if (mime === 'image/jpeg') return false;
   const p = fit(img, 64), c = document.createElement('canvas');
@@ -42,9 +41,9 @@ function setCompare(on) {
 function processImage(img, name, srcUrl, mime = '') {
   if (state.busy) return;
   if (!state.gpu) { dom.status.textContent = '目前瀏覽器未啟用 WebGL2，請更新瀏覽器或開啟硬體加速'; return; }
-  state.busy = true; state.img = img; state.name = name || 'kintsugi';
+  state.busy = true; state.img = img; state.name = name || 'watercolor';
   dom.busy.classList.remove('is-hidden');
-  dom.status.textContent = `正在繪製金繕水彩：${state.name}…`;
+  dom.status.textContent = `正在繪製透明水彩：${state.name}…`;
 
   requestAnimationFrame(() => {
     try {
@@ -53,7 +52,7 @@ function processImage(img, name, srcUrl, mime = '') {
       dom.frame.style.aspectRatio = dom.canvas.style.aspectRatio = `${w} / ${h}`;
       dom.frame.classList.toggle('is-transparent', alpha);
       dom.compareImg.src = srcUrl;
-      const { totalMs } = state.gpu.bake(img, w, h);
+      const { totalMs } = state.gpu.render(img, w, h);
 
       dom.compareImg.classList.add('is-hidden');
       dom.compareBadge.classList.add('is-hidden');
@@ -62,7 +61,7 @@ function processImage(img, name, srcUrl, mime = '') {
       dom.resultWrap.classList.remove('is-hidden');
       dom.actions.classList.remove('is-hidden');
       dom.uploadLabel.textContent = '換一張圖';
-      dom.status.textContent = `繪製完成：${w}×${h} ・ WebGL2 O(r) ${totalMs.toFixed(1)} ms${alpha ? ' ・ 保留透明去背' : ''} ・ 移動滑鼠可即時掃過金箔反光`;
+      dom.status.textContent = `繪製完成：${w}×${h} ・ WebGL2 O(r) ${totalMs.toFixed(1)} ms${alpha ? ' ・ 保留透明去背' : ''}`;
     } catch {
       dom.status.textContent = '繪製過程發生異常，請嘗試其他圖片檔案';
     } finally {
@@ -91,7 +90,7 @@ function makeSample() {
   x.fillStyle = '#4e79d6'; x.beginPath(); x.moveTo(220, 360); x.quadraticCurveTo(380, 140, 540, 360); x.lineTo(480, 270); x.lineTo(380, 330); x.lineTo(280, 270); x.closePath(); x.fill();
   x.fillStyle = '#1f2859'; x.beginPath(); x.moveTo(260, 470); x.lineTo(500, 470); x.lineTo(610, 880); x.lineTo(150, 880); x.closePath(); x.fill();
   x.fillStyle = '#f6f4ee'; x.beginPath(); x.moveTo(310, 500); x.lineTo(450, 500); x.lineTo(500, 790); x.lineTo(260, 790); x.closePath(); x.fill();
-  processImage(c, 'sample-kintsugi', c.toDataURL('image/png'), 'image/png');
+  processImage(c, 'sample-watercolor', c.toDataURL('image/png'), 'image/png');
 }
 
 const saveBlob = (blob, name) => {
@@ -101,27 +100,17 @@ const saveBlob = (blob, name) => {
 };
 function exportPng() {
   if (!state.img) return;
-  state.gpu.renderComposite(state.lx, state.ly);
-  dom.canvas.toBlob((b) => { if (b) { saveBlob(b, `${state.name}-kintsugi.png`); dom.status.textContent = `已下載 PNG (${state.w}×${state.h})`; } }, 'image/png');
+  dom.canvas.toBlob((b) => { if (b) { saveBlob(b, `${state.name}-watercolor.png`); dom.status.textContent = `已下載水彩 PNG (${state.w}×${state.h})`; } }, 'image/png');
 }
 async function copyImg() {
   if (!state.img || !navigator.clipboard?.write || typeof ClipboardItem === 'undefined') { dom.status.textContent = '目前瀏覽器不支援直接複製圖片，請改用「下載 PNG」'; return; }
   try {
-    state.gpu.renderComposite(state.lx, state.ly);
     const b = await new Promise((r) => dom.canvas.toBlob(r, 'image/png'));
     await navigator.clipboard.write([new ClipboardItem({ 'image/png': b })]);
-    dom.status.textContent = '已複製成品圖片至剪貼簿';
+    dom.status.textContent = '已複製水彩成品至剪貼簿';
   } catch { dom.status.textContent = '剪貼簿權限受限，請改用「下載 PNG」'; }
 }
 
-dom.canvas.addEventListener('pointermove', (e) => {
-  if (!state.gpu?.hasBaked || state.compare) return;
-  const r = dom.canvas.getBoundingClientRect();
-  if (!r.width || !r.height) return;
-  state.lx = Math.max(0, Math.min(1, (e.clientX - r.left) / r.width));
-  state.ly = Math.max(0, Math.min(1, 1 - (e.clientY - r.top) / r.height));
-  if (!state.raf) state.raf = requestAnimationFrame(() => { state.raf = 0; state.gpu.renderComposite(state.lx, state.ly); });
-});
 dom.fileInput.addEventListener('change', (e) => { if (e.target.files?.[0]) loadFile(e.target.files[0]); e.target.value = ''; });
 $('btn-try-sample').addEventListener('click', makeSample);
 ['dragenter', 'dragover'].forEach((ev) => dom.dropZone.addEventListener(ev, (e) => { e.preventDefault(); dom.dropZone.classList.add('is-dragging'); }));
