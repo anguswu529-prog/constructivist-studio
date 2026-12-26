@@ -1,43 +1,29 @@
 /**
- * 三引擎純數學藝術工坊控制器：
- * A 熱擴散等勢版畫（WebGL2） / B 主軸旋轉空間分割（純幾何＋SVG） / C 相位調變光柵視差（WebGL2 60FPS）
+ * 三引擎純數學藝術工坊控制器（單一 WebGL2 共享紋理架構）：
+ * A 熱擴散等勢版畫（À-Trous WebGL2） / B 主軸旋轉空間分割（原地像素桶＋WebGL2 單次繪製＋SVG） / C 相位調變光柵視差（WebGL2 60FPS）
  */
-import { HeatIsoPosterGPU } from '../render/heat-isoposter-gpu.js';
-import { runOrientedBSP, renderOrientedBSP, exportBSPToSvg } from '../render/oriented-bsp.js';
-import { LenticularGPU } from '../render/lenticular-gpu.js';
+import { TriGpuEngine, probeImage } from '../render/tri-gpu-engine.js';
+import { runOrientedBSP, exportBSPToSvg } from '../render/oriented-bsp.js';
 
 const $ = (id) => document.getElementById(id);
 const dom = {
   dropZone: $('drop-zone'), fileInput: $('file-input'), uploadLabel: $('upload-label'),
   emptyState: $('empty-state'), resultWrap: $('result-wrap'), frame: $('canvas-frame'),
-  canvases: { a: $('canvas-a'), b: $('canvas-b'), c: $('canvas-c') },
-  tabs: [...document.querySelectorAll('.mode-tab')],
+  canvas: $('canvas-stage'), tabs: [...document.querySelectorAll('.mode-tab')],
   compareImg: $('compare-img'), compareBadge: $('compare-badge'), btnCompare: $('btn-compare'),
   busy: $('busy-overlay'), status: $('status-text'), actions: $('export-actions'), btnSvg: $('btn-export-svg'),
 };
 const state = {
   mode: 'a', img: null, name: 'artwork', url: '', w: 0, h: 0, alpha: false, compare: false, busy: false,
-  gpuA: null, gpuC: null, bspScene: null, computed: { a: false, b: false, c: false }, tilt: 0.22, raf: 0,
+  gpu: null, bspScene: null, tilt: 0.22, raf: 0,
 };
 
-try { state.gpuA = new HeatIsoPosterGPU(dom.canvases.a); } catch { state.gpuA = null; }
-try { state.gpuC = new LenticularGPU(dom.canvases.c); } catch { state.gpuC = null; }
+try { state.gpu = new TriGpuEngine(dom.canvas); } catch { state.gpu = null; }
 
 const fit = (img, max) => {
   const r = Math.min(1, max / Math.max(img.width, img.height));
   return { w: Math.max(64, Math.round(img.width * r)), h: Math.max(64, Math.round(img.height * r)) };
 };
-
-function hasAlpha(img, mime) {
-  if (mime === 'image/jpeg') return false;
-  const p = fit(img, 64), c = document.createElement('canvas');
-  c.width = p.w; c.height = p.h;
-  const x = c.getContext('2d', { willReadFrequently: true });
-  x.drawImage(img, 0, 0, p.w, p.h);
-  const d = x.getImageData(0, 0, p.w, p.h).data;
-  for (let i = 3; i < d.length; i += 4) if (d[i] < 160) return true;
-  return false;
-}
 
 function setCompare(on) {
   if (!state.img || state.compare === on) return;
@@ -47,8 +33,7 @@ function setCompare(on) {
   dom.compareImg.classList.toggle('is-hidden', !on);
 }
 
-function syncModeVisibility() {
-  for (const [m, c] of Object.entries(dom.canvases)) c.classList.toggle('is-hidden', m !== state.mode);
+function syncModeTabs() {
   for (const t of dom.tabs) {
     const on = t.dataset.mode === state.mode;
     t.classList.toggle('is-active', on);
@@ -59,31 +44,25 @@ function syncModeVisibility() {
 
 function renderActiveMode() {
   if (!state.img) return;
-  const { mode, img, w, h, alpha } = state;
+  const { mode, img, w, h, alpha, gpu } = state;
   const alphaTag = alpha ? ' ・ 保留透明去背' : '';
-  syncModeVisibility();
+  syncModeTabs();
+
+  if (!gpu) { dom.status.textContent = '目前瀏覽器未啟用 WebGL2'; return; }
 
   if (mode === 'a') {
-    if (!state.gpuA) { dom.status.textContent = '目前瀏覽器未啟用 WebGL2'; return; }
-    if (!state.computed.a) {
-      const { totalMs } = state.gpuA.render(img, w, h);
-      state.computed.a = true;
-      dom.status.textContent = `A 熱擴散版畫完成：${w}×${h} ・ PDE ${totalMs.toFixed(1)} ms${alphaTag}`;
-    } else dom.status.textContent = `A 熱擴散等勢版畫：${w}×${h}${alphaTag}`;
+    const { totalMs } = gpu.renderModeA();
+    dom.status.textContent = `A 熱擴散版畫完成：${w}×${h} ・ GPU ${totalMs.toFixed(1)} ms${alphaTag}`;
   } else if (mode === 'b') {
-    if (!state.computed.b) {
+    if (!state.bspScene) {
       state.bspScene = runOrientedBSP(img, w, h, 3400);
-      renderOrientedBSP(dom.canvases.b, state.bspScene);
-      state.computed.b = true;
-      dom.status.textContent = `B 旋轉幾何分割完成：${w}×${h} ・ ${state.bspScene.shapes.length} 個主軸斜切拼片 (${state.bspScene.totalMs.toFixed(0)} ms)${alphaTag}`;
-    } else dom.status.textContent = `B 旋轉幾何分割：${w}×${h} ・ ${state.bspScene.shapes.length} 個純向量拼片${alphaTag}`;
+      gpu.uploadBSP(state.bspScene);
+    }
+    const { totalMs: drawMs } = gpu.renderModeB();
+    dom.status.textContent = `B 旋轉幾何分割：${w}×${h} ・ ${state.bspScene.shapes.length} 個拼片（運算 ${state.bspScene.totalMs.toFixed(0)} ms / 繪製 ${drawMs.toFixed(1)} ms）${alphaTag}`;
   } else if (mode === 'c') {
-    if (!state.gpuC) { dom.status.textContent = '目前瀏覽器未啟用 WebGL2'; return; }
-    if (!state.computed.c) {
-      const { totalMs } = state.gpuC.loadImage(img, w, h);
-      state.computed.c = true;
-      dom.status.textContent = `C 光柵視差雕刻完成：${w}×${h} ・ GPU ${totalMs.toFixed(1)} ms${alphaTag} ・ 左右移動滑鼠體驗光柵卡傾斜視差`;
-    } else dom.status.textContent = `C 光柵視差雕刻：${w}×${h}${alphaTag} ・ 左右移動滑鼠體驗光柵卡傾斜視差`;
+    const { totalMs } = gpu.renderModeC(state.tilt);
+    dom.status.textContent = `C 光柵視差雕刻完成：${w}×${h} ・ GPU ${totalMs.toFixed(1)} ms${alphaTag} ・ 左右移動滑鼠體驗傾斜視差`;
   }
 }
 
@@ -96,14 +75,15 @@ function processImage(img, name, srcUrl, mime = '') {
   requestAnimationFrame(() => {
     try {
       const { w, h } = fit(img, 1800);
-      state.w = w; state.h = h; state.alpha = hasAlpha(img, mime); state.compare = false;
-      state.computed = { a: false, b: false, c: false };
+      const { hasAlpha, lumaRange } = probeImage(img, mime);
+      state.w = w; state.h = h; state.alpha = hasAlpha; state.compare = false;
       state.bspScene = null;
       dom.frame.style.aspectRatio = `${w} / ${h}`;
-      dom.frame.classList.toggle('is-transparent', state.alpha);
-      for (const c of Object.values(dom.canvases)) c.style.aspectRatio = `${w} / ${h}`;
+      dom.frame.classList.toggle('is-transparent', hasAlpha);
+      dom.canvas.style.aspectRatio = `${w} / ${h}`;
       dom.compareImg.src = srcUrl;
 
+      if (state.gpu) state.gpu.uploadSource(img, w, h, lumaRange);
       renderActiveMode();
 
       dom.compareImg.classList.add('is-hidden');
@@ -165,7 +145,7 @@ const saveBlob = (blob, name) => {
 };
 function exportPng() {
   if (!state.img) return;
-  dom.canvases[state.mode].toBlob((b) => {
+  dom.canvas.toBlob((b) => {
     if (b) { saveBlob(b, `${state.name}-${state.mode}.png`); dom.status.textContent = `已下載 PNG (${state.w}×${state.h})`; }
   }, 'image/png');
 }
@@ -178,30 +158,28 @@ function exportSvg() {
 async function copyImg() {
   if (!state.img || !navigator.clipboard?.write || typeof ClipboardItem === 'undefined') { dom.status.textContent = '目前瀏覽器不支援直接複製圖片，請改用「下載 PNG」'; return; }
   try {
-    const b = await new Promise((r) => dom.canvases[state.mode].toBlob(r, 'image/png'));
+    const b = await new Promise((r) => dom.canvas.toBlob(r, 'image/png'));
     await navigator.clipboard.write([new ClipboardItem({ 'image/png': b })]);
     dom.status.textContent = '已複製成品圖片至剪貼簿';
   } catch { dom.status.textContent = '剪貼簿權限受限，請改用「下載 PNG」'; }
 }
 
-// 模式切換（A / B / C）
 for (const tab of dom.tabs) {
   tab.addEventListener('click', () => {
     const m = tab.dataset.mode;
     if (state.mode === m) return;
     state.mode = m;
-    syncModeVisibility();
+    syncModeTabs();
     if (state.img) renderActiveMode();
   });
 }
 
-// 模式 C 光柵視差：滑鼠左右滑動即時傾斜光柵卡（60 FPS）
-dom.canvases.c.addEventListener('pointermove', (e) => {
-  if (state.mode !== 'c' || !state.gpuC?.hasImage || state.compare) return;
-  const r = dom.canvases.c.getBoundingClientRect();
+dom.canvas.addEventListener('pointermove', (e) => {
+  if (state.mode !== 'c' || !state.gpu?.hasImage || state.compare) return;
+  const r = dom.canvas.getBoundingClientRect();
   if (!r.width) return;
   state.tilt = Math.max(-1, Math.min(1, ((e.clientX - r.left) / r.width) * 2 - 1));
-  if (!state.raf) state.raf = requestAnimationFrame(() => { state.raf = 0; state.gpuC.render(state.tilt); });
+  if (!state.raf) state.raf = requestAnimationFrame(() => { state.raf = 0; state.gpu.renderModeC(state.tilt); });
 });
 
 dom.fileInput.addEventListener('change', (e) => { if (e.target.files?.[0]) loadFile(e.target.files[0]); e.target.value = ''; });

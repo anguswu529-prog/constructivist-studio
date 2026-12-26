@@ -7,7 +7,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;700&family=Noto+Sans+TC:wght@400;500;700;900&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="./styles/main.css?v=63">
+  <link rel="stylesheet" href="./styles/main.css?v=64">
 </head>
 <body>
   <header class="masthead">
@@ -49,9 +49,7 @@
 
     <div id="result-wrap" class="result-wrap is-hidden">
       <div id="canvas-frame" class="canvas-frame">
-        <canvas id="canvas-a" class="mode-canvas" width="960" height="540"></canvas>
-        <canvas id="canvas-b" class="mode-canvas is-hidden" width="960" height="540"></canvas>
-        <canvas id="canvas-c" class="mode-canvas is-hidden" width="960" height="540"></canvas>
+        <canvas id="canvas-stage" class="mode-canvas" width="960" height="540"></canvas>
         <img id="compare-img" class="compare-img is-hidden" alt="原圖對照">
       </div>
       <div id="compare-badge" class="compare-badge is-hidden" aria-live="polite">原圖對照中</div>
@@ -76,6 +74,6 @@
       <button type="button" id="btn-copy-img" class="btn-secondary">複製圖片</button>
     </div>
   </footer>
-  <script type="module" src="./src/ui/app.js?v=63"></script>
+  <script type="module" src="./src/ui/app.js?v=64"></script>
 </body>
 </html>
