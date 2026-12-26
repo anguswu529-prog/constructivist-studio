@@ -1,18 +1,27 @@
 /**
- * 熱擴散等勢版畫極簡控制器（零參數丟圖即出、零拷貝 <img> 原圖對照、JPG 0ms 透明短路）
+ * 三引擎純數學藝術工坊控制器：
+ * A 熱擴散等勢版畫（WebGL2） / B 主軸旋轉空間分割（純幾何＋SVG） / C 相位調變光柵視差（WebGL2 60FPS）
  */
 import { HeatIsoPosterGPU } from '../render/heat-isoposter-gpu.js';
+import { runOrientedBSP, renderOrientedBSP, exportBSPToSvg } from '../render/oriented-bsp.js';
+import { LenticularGPU } from '../render/lenticular-gpu.js';
 
 const $ = (id) => document.getElementById(id);
 const dom = {
   dropZone: $('drop-zone'), fileInput: $('file-input'), uploadLabel: $('upload-label'),
   emptyState: $('empty-state'), resultWrap: $('result-wrap'), frame: $('canvas-frame'),
-  canvas: $('preview-canvas'), compareImg: $('compare-img'), compareBadge: $('compare-badge'),
-  btnCompare: $('btn-compare'), busy: $('busy-overlay'), status: $('status-text'), actions: $('export-actions'),
+  canvases: { a: $('canvas-a'), b: $('canvas-b'), c: $('canvas-c') },
+  tabs: [...document.querySelectorAll('.mode-tab')],
+  compareImg: $('compare-img'), compareBadge: $('compare-badge'), btnCompare: $('btn-compare'),
+  busy: $('busy-overlay'), status: $('status-text'), actions: $('export-actions'), btnSvg: $('btn-export-svg'),
 };
-const state = { img: null, name: 'heat-isoposter', url: '', w: 0, h: 0, compare: false, busy: false, gpu: null };
+const state = {
+  mode: 'a', img: null, name: 'artwork', url: '', w: 0, h: 0, alpha: false, compare: false, busy: false,
+  gpuA: null, gpuC: null, bspScene: null, computed: { a: false, b: false, c: false }, tilt: 0.22, raf: 0,
+};
 
-try { state.gpu = new HeatIsoPosterGPU(dom.canvas); } catch { state.gpu = null; }
+try { state.gpuA = new HeatIsoPosterGPU(dom.canvases.a); } catch { state.gpuA = null; }
+try { state.gpuC = new LenticularGPU(dom.canvases.c); } catch { state.gpuC = null; }
 
 const fit = (img, max) => {
   const r = Math.min(1, max / Math.max(img.width, img.height));
@@ -38,21 +47,64 @@ function setCompare(on) {
   dom.compareImg.classList.toggle('is-hidden', !on);
 }
 
+function syncModeVisibility() {
+  for (const [m, c] of Object.entries(dom.canvases)) c.classList.toggle('is-hidden', m !== state.mode);
+  for (const t of dom.tabs) {
+    const on = t.dataset.mode === state.mode;
+    t.classList.toggle('is-active', on);
+    t.setAttribute('aria-selected', String(on));
+  }
+  dom.btnSvg.classList.toggle('is-hidden', state.mode !== 'b');
+}
+
+function renderActiveMode() {
+  if (!state.img) return;
+  const { mode, img, w, h, alpha } = state;
+  const alphaTag = alpha ? ' ・ 保留透明去背' : '';
+  syncModeVisibility();
+
+  if (mode === 'a') {
+    if (!state.gpuA) { dom.status.textContent = '目前瀏覽器未啟用 WebGL2'; return; }
+    if (!state.computed.a) {
+      const { totalMs } = state.gpuA.render(img, w, h);
+      state.computed.a = true;
+      dom.status.textContent = `A 熱擴散版畫完成：${w}×${h} ・ PDE ${totalMs.toFixed(1)} ms${alphaTag}`;
+    } else dom.status.textContent = `A 熱擴散等勢版畫：${w}×${h}${alphaTag}`;
+  } else if (mode === 'b') {
+    if (!state.computed.b) {
+      state.bspScene = runOrientedBSP(img, w, h, 680);
+      renderOrientedBSP(dom.canvases.b, state.bspScene);
+      state.computed.b = true;
+      dom.status.textContent = `B 旋轉幾何分割完成：${w}×${h} ・ ${state.bspScene.shapes.length} 個主軸斜切拼片 (${state.bspScene.totalMs.toFixed(0)} ms)${alphaTag}`;
+    } else dom.status.textContent = `B 旋轉幾何分割：${w}×${h} ・ ${state.bspScene.shapes.length} 個純向量拼片${alphaTag}`;
+  } else if (mode === 'c') {
+    if (!state.gpuC) { dom.status.textContent = '目前瀏覽器未啟用 WebGL2'; return; }
+    if (!state.computed.c) {
+      const { totalMs } = state.gpuC.loadImage(img, w, h);
+      state.computed.c = true;
+      dom.status.textContent = `C 光柵視差雕刻完成：${w}×${h} ・ GPU ${totalMs.toFixed(1)} ms${alphaTag} ・ 左右移動滑鼠體驗光柵卡傾斜視差`;
+    } else dom.status.textContent = `C 光柵視差雕刻：${w}×${h}${alphaTag} ・ 左右移動滑鼠體驗光柵卡傾斜視差`;
+  }
+}
+
 function processImage(img, name, srcUrl, mime = '') {
   if (state.busy) return;
-  if (!state.gpu) { dom.status.textContent = '目前瀏覽器未啟用 WebGL2，請更新瀏覽器或開啟硬體加速'; return; }
-  state.busy = true; state.img = img; state.name = name || 'heat-isoposter';
+  state.busy = true; state.img = img; state.name = name || 'artwork';
   dom.busy.classList.remove('is-hidden');
-  dom.status.textContent = `正在計算熱擴散等勢版畫：${state.name}…`;
+  dom.status.textContent = `正在重建畫面：${state.name}…`;
 
   requestAnimationFrame(() => {
     try {
-      const { w, h } = fit(img, 1800), alpha = hasAlpha(img, mime);
-      state.w = w; state.h = h; state.compare = false;
-      dom.frame.style.aspectRatio = dom.canvas.style.aspectRatio = `${w} / ${h}`;
-      dom.frame.classList.toggle('is-transparent', alpha);
+      const { w, h } = fit(img, 1800);
+      state.w = w; state.h = h; state.alpha = hasAlpha(img, mime); state.compare = false;
+      state.computed = { a: false, b: false, c: false };
+      state.bspScene = null;
+      dom.frame.style.aspectRatio = `${w} / ${h}`;
+      dom.frame.classList.toggle('is-transparent', state.alpha);
+      for (const c of Object.values(dom.canvases)) c.style.aspectRatio = `${w} / ${h}`;
       dom.compareImg.src = srcUrl;
-      const { totalMs } = state.gpu.render(img, w, h);
+
+      renderActiveMode();
 
       dom.compareImg.classList.add('is-hidden');
       dom.compareBadge.classList.add('is-hidden');
@@ -61,7 +113,6 @@ function processImage(img, name, srcUrl, mime = '') {
       dom.resultWrap.classList.remove('is-hidden');
       dom.actions.classList.remove('is-hidden');
       dom.uploadLabel.textContent = '換一張圖';
-      dom.status.textContent = `版畫重建完成：${w}×${h} ・ 熱擴散 PDE ${totalMs.toFixed(1)} ms${alpha ? ' ・ 保留透明去背' : ''}`;
     } catch {
       dom.status.textContent = '繪製過程發生異常，請嘗試其他圖片檔案';
     } finally {
@@ -80,7 +131,6 @@ function loadFile(file) {
   img.src = url;
 }
 
-// 內建多層夕陽山海風景示範圖（直接驗證熱擴散等勢版畫在自然風景上的平滑套色效果）
 function makeSample() {
   const c = document.createElement('canvas'); c.width = 1200; c.height = 800;
   const x = c.getContext('2d');
@@ -105,7 +155,7 @@ function makeSample() {
   refl.addColorStop(0, 'rgba(255,224,158,0.85)'); refl.addColorStop(1, 'rgba(255,224,158,0)');
   x.fillStyle = refl; x.fillRect(0, 540, 1200, 260);
   drawRidge([[0,610],[160,555],[360,645],[520,760]], '#161b30', '#0d101f', 555);
-  processImage(c, 'sunset-isoposter', c.toDataURL('image/png'), 'image/png');
+  processImage(c, 'sunset-sample', c.toDataURL('image/png'), 'image/png');
 }
 
 const saveBlob = (blob, name) => {
@@ -115,16 +165,44 @@ const saveBlob = (blob, name) => {
 };
 function exportPng() {
   if (!state.img) return;
-  dom.canvas.toBlob((b) => { if (b) { saveBlob(b, `${state.name}-isoposter.png`); dom.status.textContent = `已下載版畫 PNG (${state.w}×${state.h})`; } }, 'image/png');
+  dom.canvases[state.mode].toBlob((b) => {
+    if (b) { saveBlob(b, `${state.name}-${state.mode}.png`); dom.status.textContent = `已下載 PNG (${state.w}×${state.h})`; }
+  }, 'image/png');
+}
+function exportSvg() {
+  if (state.mode !== 'b' || !state.bspScene) return;
+  const blob = new Blob([exportBSPToSvg(state.bspScene)], { type: 'image/svg+xml;charset=utf-8' });
+  saveBlob(blob, `${state.name}-oriented-bsp.svg`);
+  dom.status.textContent = `已下載純向量 SVG (${(blob.size / 1024).toFixed(1)} KB)`;
 }
 async function copyImg() {
   if (!state.img || !navigator.clipboard?.write || typeof ClipboardItem === 'undefined') { dom.status.textContent = '目前瀏覽器不支援直接複製圖片，請改用「下載 PNG」'; return; }
   try {
-    const b = await new Promise((r) => dom.canvas.toBlob(r, 'image/png'));
+    const b = await new Promise((r) => dom.canvases[state.mode].toBlob(r, 'image/png'));
     await navigator.clipboard.write([new ClipboardItem({ 'image/png': b })]);
-    dom.status.textContent = '已複製等勢版畫成品至剪貼簿';
+    dom.status.textContent = '已複製成品圖片至剪貼簿';
   } catch { dom.status.textContent = '剪貼簿權限受限，請改用「下載 PNG」'; }
 }
+
+// 模式切換（A / B / C）
+for (const tab of dom.tabs) {
+  tab.addEventListener('click', () => {
+    const m = tab.dataset.mode;
+    if (state.mode === m) return;
+    state.mode = m;
+    syncModeVisibility();
+    if (state.img) renderActiveMode();
+  });
+}
+
+// 模式 C 光柵視差：滑鼠左右滑動即時傾斜光柵卡（60 FPS）
+dom.canvases.c.addEventListener('pointermove', (e) => {
+  if (state.mode !== 'c' || !state.gpuC?.hasImage || state.compare) return;
+  const r = dom.canvases.c.getBoundingClientRect();
+  if (!r.width) return;
+  state.tilt = Math.max(-1, Math.min(1, ((e.clientX - r.left) / r.width) * 2 - 1));
+  if (!state.raf) state.raf = requestAnimationFrame(() => { state.raf = 0; state.gpuC.render(state.tilt); });
+});
 
 dom.fileInput.addEventListener('change', (e) => { if (e.target.files?.[0]) loadFile(e.target.files[0]); e.target.value = ''; });
 $('btn-try-sample').addEventListener('click', makeSample);
@@ -141,4 +219,5 @@ window.addEventListener('keydown', (e) => {
 window.addEventListener('keyup', (e) => { if (e.code === 'Space') { e.preventDefault(); setCompare(false); } });
 window.addEventListener('blur', () => setCompare(false));
 $('btn-export-png').addEventListener('click', exportPng);
+$('btn-export-svg').addEventListener('click', exportSvg);
 $('btn-copy-img').addEventListener('click', copyImg);

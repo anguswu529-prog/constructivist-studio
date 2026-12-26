@@ -33,13 +33,25 @@ kbd {
 }
 
 .masthead {
-  display: flex; align-items: center; justify-content: space-between; gap: 16px;
+  display: flex; align-items: center; justify-content: space-between; gap: 10px 16px; flex-wrap: wrap;
   padding: 10px 24px; background: var(--surface); border-bottom: 3px solid var(--ink);
-  .masthead-brand { display: flex; align-items: center; gap: 12px; }
+  .masthead-brand { display: flex; align-items: center; gap: 12px; flex-shrink: 0; white-space: nowrap; }
   .brand-wedge { width: 24px; height: 24px; background: var(--accent); clip-path: polygon(0 100%, 100% 42%, 14% 0); flex-shrink: 0; }
   h1 { margin: 0; font-size: 1.15rem; font-weight: 900; letter-spacing: 0.05em; line-height: 1.15; }
   .brand-meta { margin: 2px 0 0; font-size: 0.74rem; color: var(--ink-muted); }
-  .masthead-actions { display: flex; align-items: center; gap: 10px; }
+  .masthead-actions { display: flex; align-items: center; gap: 10px; flex-shrink: 0; }
+}
+
+.mode-switch {
+  display: inline-flex; flex-shrink: 0; border: 2px solid var(--ink); background: var(--paper); box-shadow: 3px 3px 0 var(--ink);
+  .mode-tab {
+    appearance: none; border: 0; border-right: 1.5px solid var(--ink); background: transparent; color: var(--ink);
+    padding: 7px 14px; font: 700 0.82rem var(--font-sans); letter-spacing: 0.03em; cursor: pointer; white-space: nowrap;
+    transition: background-color 100ms ease, color 100ms ease;
+    &:last-child { border-right: 0; }
+    &:hover:not(.is-active) { background: var(--paper-deep); }
+    &.is-active { background: var(--ink); color: var(--paper-bright); }
+  }
 }
 
 .btn-upload {
@@ -96,7 +108,7 @@ kbd {
         ) 0 0 / 20px 20px;
     }
   }
-  #preview-canvas {
+  .mode-canvas {
     max-width: 100%; max-height: 100%; width: auto; height: auto; object-fit: contain; display: block;
   }
   .compare-img {
