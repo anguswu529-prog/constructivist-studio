@@ -72,7 +72,7 @@ function renderActiveMode() {
     } else dom.status.textContent = `A 熱擴散等勢版畫：${w}×${h}${alphaTag}`;
   } else if (mode === 'b') {
     if (!state.computed.b) {
-      state.bspScene = runOrientedBSP(img, w, h, 680);
+      state.bspScene = runOrientedBSP(img, w, h, 3400);
       renderOrientedBSP(dom.canvases.b, state.bspScene);
       state.computed.b = true;
       dom.status.textContent = `B 旋轉幾何分割完成：${w}×${h} ・ ${state.bspScene.shapes.length} 個主軸斜切拼片 (${state.bspScene.totalMs.toFixed(0)} ms)${alphaTag}`;
