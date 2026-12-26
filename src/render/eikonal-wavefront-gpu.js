@@ -1,10 +1,11 @@
 /**
- * 色散程函波前干涉畫（Chromatic Eikonal Wavefront Interference）WebGL2 原創引擎
- * 數學核心：
- * 1. 將影像轉化為非均勻光學折射率介質場 n(x,y) = n0 + aL*(1-L) + aS*S + aE*|∇I|
- * 2. 雙尺度（Coarse 144px -> Fine 1/2）Godunov 迎風差分並行求解雙波源程函方程式 |∇T_k| = n(x,y)
- * 3. 以到達時間場 (T1, T2) 產生真實繞射彎折、雙波干涉焦散（Interference Moiré）與薄膜色散虹彩重建全彩畫面
- * 4. 點擊畫面任意位置即刻重置波源，於毫秒級重解整幅偏微分方程式光場
+ * 色散程函焦散浮雕（Chromatic Eikonal Caustic Relief）WebGL2 原創光學重建引擎
+ * 徹底屏棄廉價波紋疊圖，改以真正光學幾何重構影像：
+ * 1. 雙程函場同步求解（|∇T_edge| = n 與 |∇T_light| = n）：
+ *    - T_edge 從影像主輪廓骨架出發，生成緊貼髮絲、衣褶與剪影的「測地等距浮雕帶」
+ *    - T_light 從可點擊光源出發，依 Snell 定律繞過高折射率主體產生真實光線彎折
+ * 2. 物理光學焦散（Caustic = max(0, -∇²T_light)）：光線匯聚處自然點燃銳利焦散光絲與 Cauchy 三色色散稜鏡邊
+ * 3. 明度調變測地浮雕雕刻：以局域明度控制測地帶寬度（暗部深邃寶石刻槽、亮部留白透光、背景潔淨不雜亂）
  */
 
 const VS = `#version 300 es
@@ -15,7 +16,7 @@ void main() {
   gl_Position = vec4(p[gl_VertexID], 0.0, 1.0);
 }`;
 
-// Pass 1: 由原圖計算平滑折射率場 n(x,y) 與輪廓梯度（暗部、高彩與強輪廓處折射率高，光波走得慢並自然繞射彎折）
+// Pass 1: 計算折射率介質場 n(x,y) 與主結構輪廓骨架（供 T_edge 播種）
 const FS_INDEX = `#version 300 es
 precision highp float;
 in vec2 vUv;
@@ -34,33 +35,38 @@ void main() {
            - 3.0 * smp(-1.0, -1.0) - 10.0 * smp(-1.0, 0.0) - 3.0 * smp(-1.0, 1.0)) * 0.0625;
   vec3 gy = (3.0 * smp(-1.0, 1.0) + 10.0 * smp(0.0, 1.0) + 3.0 * smp(1.0, 1.0)
            - 3.0 * smp(-1.0, -1.0) - 10.0 * smp(0.0, -1.0) - 3.0 * smp(1.0, -1.0)) * 0.0625;
-  float edge = clamp(sqrt(dot(gx, gx) + dot(gy, gy)) * 1.85, 0.0, 1.0);
-  // 折射率 n ∈ [1.0, 4.6]：透明背景維持真空速 n=1.0，角色暗部與輪廓高折射率拉彎波前
+  float edge = clamp(sqrt(dot(gx, gx) + dot(gy, gy)) * 2.1, 0.0, 1.0);
+  // 偵測透明外輪廓邊緣一併納入骨架種子
+  float aGrad = abs(texture(uSrc, clamp(vUv + vec2(uTexel.x, 0.0), 0.0, 1.0)).a - texture(uSrc, clamp(vUv - vec2(uTexel.x, 0.0), 0.0, 1.0)).a)
+              + abs(texture(uSrc, clamp(vUv + vec2(0.0, uTexel.y), 0.0, 1.0)).a - texture(uSrc, clamp(vUv - vec2(0.0, uTexel.y), 0.0, 1.0)).a);
+  float contour = clamp(max(edge, aGrad * 1.4), 0.0, 1.0);
   float solid = smoothstep(0.45, 0.75, c.a);
-  float nVal = 1.0 + solid * ((1.0 - luma) * 1.45 + sat * 0.85 + edge * 1.35);
-  oCol = vec4(nVal, edge, luma, c.a);
+  // 折射率 n ∈ [1.0, 4.4]：高彩與暗色物質折射率高，強制光線彎折聚焦
+  float nVal = 1.0 + solid * ((1.0 - luma) * 1.65 + sat * 1.15 + contour * 0.65);
+  oCol = vec4(nVal, contour, luma, c.a);
 }`;
 
-// Pass 2a: 初始化程函時間場 (T1, T2)（波源處 T=0，其餘設為大值或承接粗網格解）
+// Pass 2a: 初始化雙程函場（R = T_edge 從主輪廓出發；G = T_light 從可互動光源出發）
 const FS_INIT = `#version 300 es
 precision highp float;
 in vec2 vUv;
 uniform sampler2D uCoarse;
-uniform vec2 uSrc1;
-uniform vec2 uSrc2;
+uniform sampler2D uIdx;
+uniform vec2 uLight;
 uniform vec2 uAspect;
 uniform int uUseCoarse;
 out vec4 oCol;
 void main() {
-  float d1 = length((vUv - uSrc1) * uAspect);
-  float d2 = length((vUv - uSrc2) * uAspect);
-  vec2 tInit = (uUseCoarse == 1) ? texture(uCoarse, vUv).rg : vec2(9.0);
-  float t1 = (d1 < 0.014) ? d1 : tInit.x;
-  float t2 = (d2 < 0.014) ? d2 : tInit.y;
-  oCol = vec4(t1, t2, 0.0, 1.0);
+  vec4 idx = texture(uIdx, vUv);
+  vec2 prev = (uUseCoarse == 1) ? texture(uCoarse, vUv).rg : vec2(9.0);
+  // T_edge 在所有顯著輪廓線上為 0，向色塊內部與外部自然長出測地等距浮雕帶
+  float tEdge = (idx.g > 0.24) ? 0.0 : prev.x;
+  float dLight = length((vUv - uLight) * uAspect);
+  float tLight = (dLight < 0.015) ? dLight : prev.y;
+  oCol = vec4(tEdge, tLight, idx.r, 1.0);
 }`;
 
-// Pass 2b: 精確 Godunov 迎風差分程函方程式求解器（同步求解雙波源 T1 與 T2：|∇T| = n(x,y)）
+// Pass 2b: 精確 Godunov 迎風差分程函求解器（同步求解 T_edge 與 T_light）
 const FS_EIKONAL = `#version 300 es
 precision highp float;
 in vec2 vUv;
@@ -71,20 +77,14 @@ uniform vec2 uStepLen;
 out vec4 oCol;
 
 float godunov(float tOld, float tL, float tR, float tD, float tU, float hx, float hy) {
-  float ax = min(tL, tR);
-  float ay = min(tD, tU);
+  float ax = min(tL, tR), ay = min(tD, tU);
   float tNew;
-  if (ax + hx <= ay) {
-    tNew = ax + hx;
-  } else if (ay + hy <= ax) {
-    tNew = ay + hy;
-  } else {
-    float invX2 = 1.0 / (hx * hx), invY2 = 1.0 / (hy * hy);
-    float A = invX2 + invY2;
-    float B = -2.0 * (ax * invX2 + ay * invY2);
-    float C = ax * ax * invX2 + ay * ay * invY2 - 1.0;
-    float disc = max(0.0, B * B - 4.0 * A * C);
-    tNew = (-B + sqrt(disc)) / (2.0 * A);
+  if (ax + hx <= ay) tNew = ax + hx;
+  else if (ay + hy <= ax) tNew = ay + hy;
+  else {
+    float ix = 1.0 / (hx * hx), iy = 1.0 / (hy * hy);
+    float A = ix + iy, B = -2.0 * (ax * ix + ay * iy), C = ax * ax * ix + ay * ay * iy - 1.0;
+    tNew = (-B + sqrt(max(0.0, B * B - 4.0 * A * C))) / (2.0 * A);
   }
   return min(tOld, tNew);
 }
@@ -96,14 +96,13 @@ void main() {
   vec2 d = texture(uTime, clamp(vUv - vec2(0.0, uTexel.y), 0.0, 1.0)).rg;
   vec2 u = texture(uTime, clamp(vUv + vec2(0.0, uTexel.y), 0.0, 1.0)).rg;
   float nVal = texture(uIdx, vUv).r;
-  float hx = uStepLen.x * nVal;
-  float hy = uStepLen.y * nVal;
-  float t1 = godunov(c.x, l.x, r.x, d.x, u.x, hx, hy);
-  float t2 = godunov(c.y, l.y, r.y, d.y, u.y, hx, hy);
-  oCol = vec4(t1, t2, nVal, 1.0);
+  // T_edge 以均勻歐氏／輕度折射率擴張形成整齊浮雕階梯；T_light 吃完整折射率場產生強烈光線彎折與焦散
+  float tEdge  = godunov(c.x, l.x, r.x, d.x, u.x, uStepLen.x * (0.75 + 0.25 * nVal), uStepLen.y * (0.75 + 0.25 * nVal));
+  float tLight = godunov(c.y, l.y, r.y, d.y, u.y, uStepLen.x * nVal, uStepLen.y * nVal);
+  oCol = vec4(tEdge, tLight, nVal, 1.0);
 }`;
 
-// Pass 3: Full 全解析度色散波前干涉與光學重建（等時波紋＋雙波焦散莫列＋薄膜色散虹彩＋人臉清透保護）
+// Pass 3: 全解析度光學焦散浮雕重建（零廉價波紋貼皮：測地浮雕雕刻＋物理焦散聚光＋Cauchy 三色稜鏡折射）
 const FS_RENDER = `#version 300 es
 precision highp float;
 in vec2 vUv;
@@ -111,8 +110,7 @@ uniform sampler2D uSrc;
 uniform sampler2D uTime;
 uniform sampler2D uIdx;
 uniform vec2 uTexel;
-uniform vec2 uSrc1;
-uniform vec2 uSrc2;
+uniform vec2 uLight;
 uniform vec2 uAspect;
 out vec4 oCol;
 
@@ -127,60 +125,76 @@ void main() {
   float alpha = smoothstep(0.54, 0.74, src.a);
   if (alpha < 0.01) { oCol = vec4(0.0); return; }
 
-  vec3 idx = texture(uIdx, vUv).rgb; // r=nVal, g=edge, b=luma
-  vec2 T = texture(uTime, vUv).rg;
-  float t1 = T.x, t2 = T.y;
+  vec3 idx = texture(uIdx, vUv).rgb; // r=nVal, g=contour, b=luma
+  vec2 T = texture(uTime, vUv).rg;   // r=T_edge (距輪廓測地距離), g=T_light (光源程函到達時間)
+  float tEdge = T.x, tLight = T.y;
 
-  // 計算局域波前梯度（光線前進方向與波紋疏密：高折射率處波紋自動加密形成拓撲明暗）
-  vec2 tR = texture(uTime, clamp(vUv + vec2(uTexel.x * 2.0, 0.0), 0.0, 1.0)).rg;
-  vec2 tL = texture(uTime, clamp(vUv - vec2(uTexel.x * 2.0, 0.0), 0.0, 1.0)).rg;
-  vec2 tU = texture(uTime, clamp(vUv + vec2(0.0, uTexel.y * 2.0), 0.0, 1.0)).rg;
-  vec2 tD = texture(uTime, clamp(vUv - vec2(0.0, uTexel.y * 2.0), 0.0, 1.0)).rg;
-  vec2 grad1 = vec2(tR.x - tL.x, tU.x - tD.x);
-  float bend = clamp(length(grad1) * 140.0, 0.0, 1.0);
+  // 1. 計算程函梯度（光線前進方向 ∇T_light、浮雕法線 ∇T_edge）與物理焦散強度 (-∇²T_light)
+  vec2 oX = vec2(uTexel.x * 2.5, 0.0), oY = vec2(0.0, uTexel.y * 2.5);
+  vec2 tR = texture(uTime, clamp(vUv + oX, 0.0, 1.0)).rg;
+  vec2 tL = texture(uTime, clamp(vUv - oX, 0.0, 1.0)).rg;
+  vec2 tU = texture(uTime, clamp(vUv + oY, 0.0, 1.0)).rg;
+  vec2 tD = texture(uTime, clamp(vUv - oY, 0.0, 1.0)).rg;
 
-  // 1. 雙波前相位等高條紋（主波紋緊貼角色輪廓繞射彎折）
-  float omega = 138.0;
-  float p1 = cos(t1 * omega);
-  float p2 = cos(t2 * omega * 0.88);
-  // 銳利光學波峰（像光在水面與玻璃中的焦散細線）
-  float crest1 = smoothstep(0.45, 0.96, p1);
-  float crest2 = smoothstep(0.55, 0.97, p2);
+  vec2 gradEdge  = vec2(tR.x - tL.x, tU.x - tD.x);
+  vec2 gradLight = vec2(tR.y - tL.y, tU.y - tD.y);
+  // 焦散：當相鄰折射光線向內匯聚時，-∇²T_light > 0，形成真實玻璃／水晶聚焦亮絲
+  float lapLight = (tR.y + tL.y + tU.y + tD.y - 4.0 * tLight);
+  float caustic = smoothstep(0.00025, 0.0024, -lapLight);
 
-  // 2. 雙波干涉焦散條紋（T1 - T2 等差雙曲線遇角色折射率劇變時扭曲成形）
-  float interf = 0.5 + 0.5 * cos((t1 - t2) * omega * 0.55);
-  float caustic = pow(interf, 3.0);
-
-  // 3. 薄膜色散虹彩（Cauchy RGB 三波長相位差：於波前彎折與輪廓處自然綻放珍珠母貝色散光澤）
-  vec3 disp = 0.5 + 0.5 * cos(t1 * omega * vec3(1.00, 1.035, 1.075) + vec3(0.0, 0.55, 1.15));
-  float prismAmt = clamp(0.18 + idx.g * 0.65 + bend * 0.35, 0.0, 1.0);
-
-  // 4. 色彩重建：保留原圖完整辨識度與臉部清透感，將波前等時線、雙波焦散與珍珠色散融為一體
+  // 2. Cauchy 光學色散折射取樣（RGB 三色沿光線彎折方向微量分離，產生水晶稜鏡質感）
   float skin = skinMask(src.rgb);
   float luma = dot(src.rgb, vec3(0.2126, 0.7152, 0.0722));
-  // 基底色：微提對比與冷暖通透感，使光學干涉條紋層次鮮明
-  vec3 base = mix(vec3(luma), src.rgb, 1.12);
-  base = mix(base * 0.84, base * 1.12, 0.5 + 0.5 * (p1 * 0.65 + p2 * 0.35) * (1.0 - skin * 0.68));
+  float sat = max(src.r, max(src.g, src.b)) - min(src.r, min(src.g, src.b));
+  // 判定是否為空白背景（極亮低彩且遠離輪廓）：背景保持純淨不畫雜紋，僅留輪廓外緣柔和光暈
+  float isBlankBg = smoothstep(0.86, 0.96, luma) * (1.0 - smoothstep(0.04, 0.14, sat));
+  float subjectMask = 1.0 - isBlankBg * smoothstep(0.035, 0.14, tEdge);
 
-  // 疊加高對比焦散等時細線（暗區泛起細膩珍珠光波紋，亮區呈現微凹刻痕）
-  float lineStr = (1.0 - skin * 0.78);
-  vec3 opalTint = mix(vec3(1.0), 0.75 + 0.55 * disp, prismAmt);
-  vec3 ridgeCol = mix(base * 1.48 + vec3(0.08, 0.09, 0.12), opalTint * (0.65 + 0.55 * base), 0.58);
-  vec3 col = mix(base, ridgeCol, crest1 * 0.44 * lineStr);
-  col = mix(col, col * (0.90 + 0.24 * opalTint), crest2 * 0.36 * lineStr);
+  vec2 refractDir = normalize(gradLight + vec2(1e-6)) * uTexel * (3.2 * (1.0 - skin * 0.85) * subjectMask);
+  float dispScale = 0.65 + idx.g * 1.6 + caustic * 1.4;
+  vec3 prismRgb = vec3(
+    texture(uSrc, clamp(vUv + refractDir * (0.75 * dispScale), 0.0, 1.0)).r,
+    texture(uSrc, clamp(vUv, 0.0, 1.0)).g,
+    texture(uSrc, clamp(vUv - refractDir * (0.85 * dispScale), 0.0, 1.0)).b
+  );
 
-  // 雙波建設性干涉處微提透明光輝，破壞性干涉處微沉建立景深
-  col *= (0.91 + 0.18 * caustic * (1.0 - skin * 0.65));
+  // 3. 測地浮雕立體打光（把 T_edge 視為真實 3D 雕刻高度場，依光源方向計算浮雕受光面與背光面！）
+  //    T_edge 隨離輪廓距離平滑隆起（枕狀浮雕 Pillow Relief），讓每個色塊像精雕琉璃／琺瑯凸起！
+  float reliefSlope = exp(-tEdge * 14.0); // 越靠近輪廓斜率越陡，形成立體圓潤倒角
+  vec2 n2 = normalize(gradEdge + vec2(1e-6)) * (reliefSlope * 1.35 * subjectMask);
+  vec3 N = normalize(vec3(n2.x, n2.y, 0.62));
+  vec3 L = normalize(vec3((uLight.x - vUv.x) * uAspect.x * 1.6, (uLight.y - vUv.y) * uAspect.y * 1.6, 0.78));
+  vec3 H = normalize(L + vec3(0.0, 0.0, 1.0));
+  float diffuse = clamp(dot(N, L), 0.0, 1.0);
+  float rimSpec = pow(clamp(dot(N, H), 0.0, 1.0), 26.0) * reliefSlope * (1.0 - skin * 0.65);
 
-  // 輪廓折射邊緣微帶色散光暈
-  col = mix(col, col * 0.72 + opalTint * 0.34, idx.g * 0.28 * (1.0 - skin * 0.7));
+  // 4. 明度調變測地等距刻線（只在主體內部、緊貼輪廓形狀平行嵌套，暗部較密、亮部自然隱沒，絕不亂畫圓圈！）
+  float bandFreq = 58.0;
+  float bandPhase = fract(tEdge * bandFreq);
+  // 階梯狀寶石切面光影（每個測地等距帶呈現微小斜面明暗變化）
+  float facetShade = (bandPhase - 0.5) * 0.16 * (1.0 - luma * 0.72) * (1.0 - skin * 0.78) * subjectMask;
+  // 極細測地刻線（僅於暗中調浮現，亮部與臉龐完全潔淨）
+  float groove = smoothstep(0.06, 0.0, min(bandPhase, 1.0 - bandPhase)) * (1.0 - smoothstep(0.32, 0.76, luma)) * (1.0 - skin * 0.85) * subjectMask;
 
-  // 極細微波源光點標記（提示使用者可點擊畫面任意處即時移動波源）
-  float s1 = smoothstep(0.011, 0.004, length((vUv - uSrc1) * uAspect));
-  float s2 = smoothstep(0.011, 0.004, length((vUv - uSrc2) * uAspect));
-  col = mix(col, vec3(1.0, 0.96, 0.84), max(s1, s2) * 0.55);
+  // 5. 琉璃浮雕＋焦散光絲合成
+  vec3 jewel = mix(vec3(luma), prismRgb, 1.18);
+  // 浮雕受光面微亮、背光面沉鬱，建立極強立體景深
+  vec3 sculpted = jewel * (0.76 + 0.38 * diffuse) + vec3(facetShade);
+  // 測地刻線於暗部形成細膩內發光寶石晶紋
+  vec3 grooveGlow = mix(jewel * 1.45 + vec3(0.06, 0.08, 0.12), vec3(0.86, 0.93, 1.0), 0.35);
+  sculpted = mix(sculpted, grooveGlow, groove * 0.42);
+  // 輪廓倒角琉璃高光
+  sculpted += vec3(0.95, 0.97, 1.0) * rimSpec * 0.48 * subjectMask;
+  // 物理焦散光絲（-∇²T_light 匯聚處點燃暖白＋彩虹稜鏡焦散）
+  vec3 causticCol = mix(vec3(1.0, 0.96, 0.88), vec3(0.75, 0.92, 1.0), 0.5 + 0.5 * sin(tLight * 36.0));
+  sculpted += causticCol * caustic * (0.42 * (1.0 - skin * 0.72) * subjectMask);
 
-  oCol = vec4(clamp(col, 0.0, 1.0), alpha);
+  // 空白背景僅在緊貼角色外緣留一道極淡色散暈光，其餘完全乾淨不雜亂
+  float outerAura = exp(-tEdge * 22.0) * isBlankBg;
+  vec3 cleanBg = mix(src.rgb, src.rgb * 0.95 + causticCol * 0.06, outerAura);
+  vec3 finalCol = mix(cleanBg, sculpted, subjectMask);
+
+  oCol = vec4(clamp(finalCol, 0.0, 1.0), alpha);
 }`;
 
 const mkShader = (gl, type, src) => {
@@ -224,8 +238,7 @@ export class EikonalWavefrontGPU {
       eikonal: mkProg(gl, FS_EIKONAL), render: mkProg(gl, FS_RENDER),
     };
     this.t = null; this.w = 0; this.h = 0;
-    this.src1 = [0.24, 0.74];
-    this.src2 = [0.78, 0.28];
+    this.light = [0.28, 0.78];
     this.hasImage = false;
   }
 
@@ -281,7 +294,6 @@ export class EikonalWavefrontGPU {
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, img);
 
-    // 預先建立 Coarse 與 Fine 兩層折射率介質場 n(x,y)
     const { cIdx, fIdx } = this.t;
     this._pass(this.p.index, cIdx, [['uSrc', this.srcTex]], { uTexel: [1 / cIdx.w, 1 / cIdx.h] });
     this._pass(this.p.index, fIdx, [['uSrc', this.srcTex]], { uTexel: [1 / fIdx.w, 1 / fIdx.h] });
@@ -289,35 +301,35 @@ export class EikonalWavefrontGPU {
     return this.solveAndRender();
   }
 
-  solveAndRender(s1 = this.src1, s2 = this.src2) {
+  solveAndRender(light = this.light) {
     if (!this.hasImage || !this.t) return { totalMs: 0 };
     const t0 = performance.now();
-    this.src1 = s1; this.src2 = s2;
+    this.light = light;
     const gl = this.gl, { cIdx, cA, cB, fIdx, fA, fB } = this.t;
     const asp = this.w >= this.h ? [this.w / this.h, 1] : [1, this.h / this.w];
 
-    // Stage A: Coarse 96px 網格全域傳播（160 輪 Godunov 迎風求解，保證對角線 100% 貫穿零截斷）
-    this._pass(this.p.init, cA, [['uCoarse', cB.tex]], { uSrc1: s1, uSrc2: s2, uAspect: asp, uUseCoarse: { i: 0 } });
+    // Stage A: Coarse 96px 全域傳播（160 輪 Godunov，雙場 T_edge & T_light 同步貫穿全圖）
+    this._pass(this.p.init, cA, [['uCoarse', cB.tex], ['uIdx', cIdx.tex]], { uLight: light, uAspect: asp, uUseCoarse: { i: 0 } });
     const cStep = [asp[0] / cA.w, asp[1] / cA.h], cTx = [1 / cA.w, 1 / cA.h];
     for (let i = 0; i < 80; i++) {
       this._pass(this.p.eikonal, cB, [['uTime', cA.tex], ['uIdx', cIdx.tex]], { uTexel: cTx, uStepLen: cStep });
       this._pass(this.p.eikonal, cA, [['uTime', cB.tex], ['uIdx', cIdx.tex]], { uTexel: cTx, uStepLen: cStep });
     }
 
-    // Stage B: Fine 網格承接粗解並精修 24 輪，讓波前緊貼髮絲與輪廓精準折射
-    this._pass(this.p.init, fA, [['uCoarse', cA.tex]], { uSrc1: s1, uSrc2: s2, uAspect: asp, uUseCoarse: { i: 1 } });
+    // Stage B: Fine 網格精修 24 輪（鎖定髮絲與衣褶精確輪廓倒角與光學焦散）
+    this._pass(this.p.init, fA, [['uCoarse', cA.tex], ['uIdx', fIdx.tex]], { uLight: light, uAspect: asp, uUseCoarse: { i: 1 } });
     const fStep = [asp[0] / fA.w, asp[1] / fA.h], fTx = [1 / fA.w, 1 / fA.h];
     for (let i = 0; i < 12; i++) {
       this._pass(this.p.eikonal, fB, [['uTime', fA.tex], ['uIdx', fIdx.tex]], { uTexel: fTx, uStepLen: fStep });
       this._pass(this.p.eikonal, fA, [['uTime', fB.tex], ['uIdx', fIdx.tex]], { uTexel: fTx, uStepLen: fStep });
     }
 
-    // Stage C: Full 全解析度色散干涉合成
+    // Stage C: Full 全解析度焦散浮雕與色散稜鏡重建
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT);
     this._pass(this.p.render, null, [
       ['uSrc', this.srcTex], ['uTime', fA.tex], ['uIdx', fIdx.tex],
-    ], { uTexel: [1 / this.w, 1 / this.h], uSrc1: s1, uSrc2: s2, uAspect: asp });
+    ], { uTexel: [1 / this.w, 1 / this.h], uLight: light, uAspect: asp });
 
     return { totalMs: performance.now() - t0, width: this.w, height: this.h };
   }

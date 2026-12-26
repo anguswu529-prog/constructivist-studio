@@ -11,8 +11,8 @@ const dom = {
   btnCompare: $('btn-compare'), busy: $('busy-overlay'), status: $('status-text'), actions: $('export-actions'),
 };
 const state = {
-  img: null, name: 'eikonal-wavefront', url: '', w: 0, h: 0, compare: false, busy: false, gpu: null,
-  src1: [0.24, 0.74], src2: [0.78, 0.28], nextSrc: 0,
+  img: null, name: 'eikonal-caustic', url: '', w: 0, h: 0, compare: false, busy: false, gpu: null,
+  light: [0.28, 0.78],
 };
 
 try { state.gpu = new EikonalWavefrontGPU(dom.canvas); } catch { state.gpu = null; }
@@ -52,7 +52,7 @@ function processImage(img, name, srcUrl, mime = '') {
     try {
       const { w, h } = fit(img, 1800), alpha = hasAlpha(img, mime);
       state.w = w; state.h = h; state.compare = false;
-      state.src1 = [0.24, 0.74]; state.src2 = [0.78, 0.28]; state.nextSrc = 0;
+      state.light = [0.28, 0.78];
       dom.frame.style.aspectRatio = dom.canvas.style.aspectRatio = `${w} / ${h}`;
       dom.frame.classList.toggle('is-transparent', alpha);
       dom.compareImg.src = srcUrl;
@@ -65,7 +65,7 @@ function processImage(img, name, srcUrl, mime = '') {
       dom.resultWrap.classList.remove('is-hidden');
       dom.actions.classList.remove('is-hidden');
       dom.uploadLabel.textContent = '換一張圖';
-      dom.status.textContent = `程函求解完成：${w}×${h} ・ GPU ${totalMs.toFixed(1)} ms${alpha ? ' ・ 保留透明去背' : ''} ・ 點擊畫面任意處可移動波源`;
+      dom.status.textContent = `焦散浮雕求解完成：${w}×${h} ・ GPU ${totalMs.toFixed(1)} ms${alpha ? ' ・ 保留透明去背' : ''} ・ 點擊畫面任意處可移動主光源`;
     } catch {
       dom.status.textContent = '求解過程發生異常，請嘗試其他圖片檔案';
     } finally {
@@ -115,16 +115,14 @@ async function copyImg() {
   } catch { dom.status.textContent = '剪貼簿權限受限，請改用「下載 PNG」'; }
 }
 
-// 點擊畫面任意處交替移動波源 1 / 波源 2 並即時重解程函方程式
+// 點擊畫面任意處即時移動主光源，重解光學焦散與浮雕受光面
 dom.canvas.addEventListener('click', (e) => {
   if (!state.gpu?.hasImage || state.compare) return;
   const r = dom.canvas.getBoundingClientRect();
   if (!r.width || !r.height) return;
-  const pt = [Math.max(0.02, Math.min(0.98, (e.clientX - r.left) / r.width)), Math.max(0.02, Math.min(0.98, 1 - (e.clientY - r.top) / r.height))];
-  if (state.nextSrc === 0) state.src1 = pt; else state.src2 = pt;
-  state.nextSrc ^= 1;
-  const { totalMs } = state.gpu.solveAndRender(state.src1, state.src2);
-  dom.status.textContent = `波源已更新 ・ 程函 PDE 重解 ${totalMs.toFixed(1)} ms ・ 繼續點擊可自由塑形干涉波紋`;
+  state.light = [Math.max(0.02, Math.min(0.98, (e.clientX - r.left) / r.width)), Math.max(0.02, Math.min(0.98, 1 - (e.clientY - r.top) / r.height))];
+  const { totalMs } = state.gpu.solveAndRender(state.light);
+  dom.status.textContent = `光源已更新 ・ 程函焦散重解 ${totalMs.toFixed(1)} ms ・ 點擊任意處可改變琉璃浮雕打光方向`;
 });
 
 dom.fileInput.addEventListener('change', (e) => { if (e.target.files?.[0]) loadFile(e.target.files[0]); e.target.value = ''; });
