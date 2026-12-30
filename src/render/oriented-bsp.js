@@ -236,9 +236,11 @@ export function runOrientedBSPFromRgba(rgba, w, h, outW, outH, maxPolys = 3400) 
 }
 
 export function runOrientedBSP(img, outW, outH, maxPolys = 3400) {
-  const r = Math.min(1, 520 / Math.max(img.width, img.height));
-  const w = Math.max(64, Math.round(img.width * r));
-  const h = Math.max(64, Math.round(img.height * r));
+  const iw = img.naturalWidth || img.width, ih = img.naturalHeight || img.height;
+  if (!(iw > 0 && ih > 0)) return { width: outW, height: outH, shapes: [], totalMs: 0 };
+  const r = Math.min(1, 520 / Math.max(iw, ih));
+  const w = Math.max(64, Math.round(iw * r));
+  const h = Math.max(64, Math.round(ih * r));
   const off = document.createElement('canvas');
   off.width = w; off.height = h;
   const octx = off.getContext('2d', { willReadFrequently: true });
